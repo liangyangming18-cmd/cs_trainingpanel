@@ -1,4 +1,4 @@
-# CS2 WORKBENCH v1.0.5
+# CS2 WORKBENCH v2.0.1
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
@@ -6,7 +6,17 @@
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
 - 界面：原生 HTML/CSS/JS，Windows 11 Fluent 风格（Mica 分层、8px 圆角、Segoe UI Variable、跟随系统明暗）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v1.0.5**（程序名就是 `CS2 Workbench v1.0.5.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v2.0.1**（程序名就是 `CS2 Workbench v2.0.1.exe`，界面左上角与底部命令栏同步显示）
+
+### v2.0.1 改了什么（界面层大改）
+
+| 改动 | 说明 |
+| --- | --- |
+| **独立窗口，不再借助浏览器** | 原来启动后调系统默认浏览器（Edge）开 `http://127.0.0.1:8787/`；现在用 pywebview + Edge **WebView2 内核**开自己的窗口（标题带版本号、1480×940、最小 1080×680），任务栏是工作台图标，没有地址栏/标签页/前进后退 |
+| **原理不变** | 还是本机 `127.0.0.1:8787` 上那一个 HTTP 服务，还是同一套 `web/` 前端；端口策略、单实例锁、开机自检、模组部署、换肤下发全都没动 |
+| **关窗口即退出** | 点窗口右上角 ✕，或在页面点「退出」，服务一起停、进程退出。不会留下看不见的后台空壳 |
+| **兜底与开关** | 机器没装 WebView2 / 窗口起不来 → 自动退回系统浏览器，功能不受影响；新增 `--no-browser`（只跑服务不开界面）与 `--no-window`（开界面但走浏览器，排查用） |
+| 体积 | 76.1 MB → 80.4 MB（多了 WebView2 的 .NET 桥接与运行时 dll） |
 
 ### v1.0.5 修了什么
 
@@ -57,14 +67,14 @@
 
 ## 一、启动
 
-双击 **`CS2 Workbench v1.0.5.exe`**，浏览器自动打开 `http://127.0.0.1:8787/`。
+双击 **`CS2 Workbench v2.0.1.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
+> 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
 - 单文件，不需要装 Python；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
 - **模组来源优先用你自己那份** `D:\Klay\Downloads\CS2BotImprover`（你在 Panel.exe 里改的参数会直接生效）；找不到时才用 exe 内嵌的模组包，并解到 `mods/`（约 170 MB，只解一次）
 - 运行时数据（`state.json`、`ledger.json`、`backup/`）也放在 exe 旁边；目录不可写时自动改用 `%LOCALAPPDATA%\CS2Workbench`
-- 再双击一次不会开第二个进程，只会把已经打开的页面调出来
-- 关掉页面不会停服务，点右下角 **退出** 或结束 `CS2 Workbench v1.0.5.exe` 进程
-- 双击启动的 exe 是**独立进程**（父进程是 explorer），关掉终端、关掉任何宿主程序都不影响服务；`start.bat` 用 `start` 拉起，同样不留依赖
+- 再双击一次不会起第二个服务：只会新开一个窗口，连到已经在跑的那个实例
+- **关窗口 = 退出**（服务随之停止）；想只跑服务不开界面用 `--no-browser`，想脱离窗口长期驻留用「部署 → 设为常驻运行」（它自动带 `--no-browser`）
 - 万一服务真的被结束了，页面不会只甩一个 `Failed to fetch`：顶部会弹出白色提示条，页面变暗暂停，**每 2.5 秒自动重连**，服务一回来就自动接回原来的状态（也可以点提示条右侧「立即重试」，或重新双击 exe）
 - 想从终端启动又不希望随终端关闭：`set WB_DETACH=1` 再运行，exe 会用 `DETACHED_PROCESS` + `CREATE_BREAKAWAY_FROM_JOB` 把自己重新拉成独立进程
 
@@ -83,7 +93,7 @@
 不用 `schtasks` / 计划任务，不用管理员权限，也不会往系统里塞服务。判断是否真的独立了：
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v1.0.5.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.0.1.exe'" |
   Select-Object ProcessId, ParentProcessId
 # 第一层父进程应该是 explorer.exe
 ```
@@ -308,7 +318,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v1.0.5.exe   双击即用（自带 web / data / 模组包）
+├─ CS2 Workbench v2.0.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
 ├─ server.py              本地服务端（标准库，无依赖）
 ├─ state.json             运行状态（模式、难度、对局参数、库存模型、官网缓存）
@@ -334,8 +344,8 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v1.0.5`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v1.0.5.exe`），改回原名或直接用都能跑
+- 每个版本一个 tag（`v1.0.1` … `v2.0.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.0.1.exe`），改回原名或直接用都能跑
 - 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：

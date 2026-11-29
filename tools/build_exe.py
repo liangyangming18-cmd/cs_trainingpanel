@@ -110,6 +110,13 @@ def build() -> None:
         "--add-data", f"{ROOT / 'web'};web",
         "--add-data", f"{ROOT / 'data'};data",
         "--add-data", f"{payload};.",
+        # 内置窗口（pywebview + WebView2 + pythonnet）需要的运行时资源
+        "--collect-all", "webview",
+        "--collect-all", "clr_loader",
+        "--collect-all", "pythonnet",
+        "--hidden-import", "clr",
+        "--hidden-import", "webview.platforms.winforms",
+        "--hidden-import", "webview.platforms.edgechromium",
     ]
     if icon.exists():
         cmd += ["--icon", str(icon)]

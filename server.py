@@ -2119,7 +2119,7 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "2.0.1"
 
 # CS2 1.42.0.1（2026-11-23）之后，只有 CSSharp 1.0.381+ 能稳定加载插件；
 # 低版本会在进图后 15-25 秒崩在 tier0.dll+0xbc62c。
@@ -2826,7 +2826,17 @@ class Handler(BaseHTTPRequestHandler):
         if route == "/api/shutdown":
             self.read_json()
             self.send_json({"ok": True})
-            threading.Timer(0.4, self.server.shutdown).start()
+
+            def _bye() -> None:
+                try:
+                    self.server.shutdown()
+                except Exception:  # noqa: BLE001
+                    pass
+                _close_window()  # 窗口版：连窗口一起关，用户点了「退出」不该留个空壳
+                # 兜底：1.5 秒后窗口还没带走进程，就直接结束，避免留下看不见的空壳
+                threading.Timer(1.5, lambda: os._exit(0)).start()
+
+            threading.Timer(0.4, _bye).start()
             return
         if route in ("/api/increment-item-stattrak", "/api/consume-item-spray", "/api/sign-in"):
             # 插件在离线模式下仍会回写 StatTrak / 喷漆消耗，这里直接吞掉，保持日志干净
@@ -3251,6 +3261,81 @@ def _relaunch_detached() -> bool:
     return False
 
 
+# --------------------------------------------------------------------------
+# 内置窗口：界面跑在自己的窗口里（WebView2 内核），不再拉起 Edge / 默认浏览器
+# --------------------------------------------------------------------------
+
+_WINDOW = None
+_NO_WINDOW = "--no-window" in _ARGS or os.environ.get("WB_NO_WINDOW") == "1"
+_WINDOW_THEME = {"bg": "#0f1115"}  # 深色，避免窗口出现时闪白
+
+
+def _webview_module():
+    """拿到 webview 模块；没有就返回 None（调用方退回系统浏览器）。"""
+    if _NO_WINDOW:
+        return None
+    try:
+        import webview  # noqa: PLC0415
+
+        return webview
+    except Exception as exc:  # noqa: BLE001
+        print(f"内置窗口不可用（{exc}），退回系统浏览器")
+        return None
+
+
+def _close_window() -> None:
+    window = _WINDOW
+    if window is None:
+        return
+    try:
+        window.destroy()
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _show_ui(url: str) -> bool:
+    """用内置窗口打开界面并阻塞到窗口关闭；返回 False 表示没打开（需退回浏览器）。"""
+    global _WINDOW
+    webview = _webview_module()
+    if webview is None:
+        return False
+    title = f"CS2 Workbench v{APP_VERSION}"
+    try:
+        window = webview.create_window(
+            title,
+            url,
+            width=1480,
+            height=940,
+            min_size=(1080, 680),
+            background_color=_WINDOW_THEME["bg"],
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"创建窗口失败（{exc}），退回系统浏览器")
+        return False
+
+    _WINDOW = window
+    try:
+        webview.start(debug=False)
+    except Exception as exc:  # noqa: BLE001
+        print(f"窗口启动失败（{exc}），退回系统浏览器")
+        return False
+    finally:
+        _WINDOW = None
+    return True
+
+
+def _open_ui(url: str) -> None:
+    """统一入口：窗口优先，窗口不可用才退回系统浏览器（--no-browser 时什么都不做）。"""
+    if os.environ.get("WB_NO_BROWSER"):
+        return
+    if _show_ui(url):
+        return
+    try:
+        webbrowser.open(url)
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def main() -> None:
     global RUNTIME_PORT, TAKEOVER
 
@@ -3279,19 +3364,15 @@ def main() -> None:
         else:
             url = f"http://127.0.0.1:{already}/"
             print(f"工作台已在运行：{url}")
-            if not os.environ.get("WB_NO_BROWSER"):
-                webbrowser.open(url)
-            # 窗口版 exe：不要留一个空进程
-            if FROZEN:
-                time.sleep(0.2)
-                return
+            _open_ui(url)
+            # 界面已挂在既有实例上，本进程没有事做，直接退出（窗口关掉就走）
+            return
 
     if _relaunch_detached():
         port = _wait_for_instance(15.0)
         if port:
             print(f"工作台已在后台运行：http://127.0.0.1:{port}/")
-            if not os.environ.get("WB_NO_BROWSER"):
-                webbrowser.open(f"http://127.0.0.1:{port}/")
+            _open_ui(f"http://127.0.0.1:{port}/")
             return
         print("后台实例启动超时，改为在当前进程内启动")
 
@@ -3301,8 +3382,7 @@ def main() -> None:
         port = _wait_for_instance(6.0)
         if port:
             print(f"已有实例在运行：http://127.0.0.1:{port}/")
-            if not os.environ.get("WB_NO_BROWSER"):
-                webbrowser.open(f"http://127.0.0.1:{port}/")
+            _open_ui(f"http://127.0.0.1:{port}/")
             return
         # 锁被占着却没人应答（上次被强杀留下的僵尸锁）：
         # 绝不静默退出，换一组端口照样把界面跑起来
@@ -3339,31 +3419,49 @@ def main() -> None:
         pass
 
     print("=" * 56)
-    print("  CS2 训练工作台已启动")
+    print(f"  CS2 训练工作台 v{APP_VERSION} 已启动")
     print(f"  {url}")
-    if FROZEN:
-        print("  独立进程运行，关闭宿主程序不会影响服务")
-        print("  在页面点「退出工作台」即可停止")
+    if _NO_WINDOW or os.environ.get("WB_NO_BROWSER"):
+        print("  仅服务模式（不打开界面），Ctrl+C 停止")
     else:
-        print("  Ctrl+C 停止服务")
+        print("  界面在自己的窗口里（WebView2 内核，不依赖浏览器）")
+        print("  关掉窗口即退出，服务随之停止")
     print("=" * 56)
 
-    threading.Timer(
-        0.6,
-        lambda: None if os.environ.get("WB_NO_BROWSER") else webbrowser.open(url),
-    ).start()
-
     # 单次异常不致命：记录后重建监听继续服务，避免页面直接变 Failed to fetch
-    while True:
+    def _serve() -> None:
+        while True:
+            try:
+                httpd.serve_forever(poll_interval=0.5)
+                break
+            except KeyboardInterrupt:
+                print("\n已停止")
+                break
+            except Exception as exc:  # noqa: BLE001
+                print(f"服务异常：{exc}，2 秒后自动恢复")
+                time.sleep(2)
+
+    server_thread = threading.Thread(target=_serve, name="wb-http", daemon=False)
+    server_thread.start()
+
+    # 有窗口时：主线程跑窗口，窗口关掉后收尾服务并退出
+    if not (os.environ.get("WB_NO_BROWSER") or _NO_WINDOW) and _show_ui(url):
         try:
-            httpd.serve_forever(poll_interval=0.5)
-            break
-        except KeyboardInterrupt:
-            print("\n已停止")
-            break
-        except Exception as exc:  # noqa: BLE001
-            print(f"服务异常：{exc}，2 秒后自动恢复")
-            time.sleep(2)
+            httpd.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        server_thread.join(timeout=4.0)
+        print("窗口已关闭，工作台退出")
+        return
+
+    # 没有窗口（--no-browser / 无 webview）：退回系统浏览器，保持服务常驻
+    if not (os.environ.get("WB_NO_BROWSER") or _NO_WINDOW):
+        try:
+            webbrowser.open(url)
+        except Exception:  # noqa: BLE001
+            pass
+
+    server_thread.join()
 
 
 if __name__ == "__main__":

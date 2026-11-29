@@ -3,10 +3,12 @@ chcp 65001 >nul
 title CS2 WORKBENCH
 cd /d "%~dp0"
 
-rem 优先启动打包好的 exe；没有 exe 时回退到源码运行
-if exist "%~dp0CS2Workbench.exe" (
-  start "" "%~dp0CS2Workbench.exe"
-  exit /b 0
+rem 优先启动打包好的 exe（版本号会变，用通配符匹配）；没有 exe 时回退到源码运行
+for %%F in ("%~dp0CS2 Workbench v*.exe") do (
+  if exist "%%F" (
+    start "" "%%F"
+    exit /b 0
+  )
 )
 
 set "PYTHONIOENCODING=utf-8"
@@ -19,8 +21,8 @@ if not defined PY (
 )
 if not defined PY (
   echo.
-  echo   [x] 没有找到 CS2Workbench.exe，也没有 Python 3。
-  echo       直接双击 CS2Workbench.exe 即可，或安装 Python 3.10+ 后重试。
+  echo   [x] 没有找到 CS2 Workbench v*.exe，也没有 Python 3。
+  echo       直接双击 exe 即可，或安装 Python 3.10+ 后重试。
   echo.
   pause
   exit /b 1
