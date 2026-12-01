@@ -1,4 +1,4 @@
-# CS2 WORKBENCH v2.1.1
+# CS2 WORKBENCH v2.2.1
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
@@ -6,7 +6,28 @@
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
 - 界面：原生 HTML/CSS/JS，Windows 11 Fluent 风格（Mica 分层、8px 圆角、Segoe UI Variable、跟随系统明暗）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v2.1.1**（程序名就是 `CS2 Workbench v2.1.1.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v2.2.1**（程序名就是 `CS2 Workbench v2.2.1.exe`，界面左上角与底部命令栏同步显示）
+
+### v2.2.1 改了什么（对齐 CS2BotImprover v1.4.10 + 对局页只读）
+
+**模组包升到 v1.4.10**（`CS2BotImprover`）
+
+| 组件 | 变化 |
+| --- | --- |
+| Panel.exe | 1.4.9 → **1.4.10** |
+| 强化人机插件组 | BotController / BotVision / BotAimImprover / BotBuy / BotState / BotAI / BotRandomizer / NadeSystem / RoundDamageRecap 全部换成 1.4.10 版 |
+| cfg / overrides | 预设与 botprofile 覆盖按 1.4.10 重铺；新增的 Rush / Retake / DM / Casual / Armsrace 支持一并带入 |
+| 保留项 | Metamod **2.0.0.1494**、CounterStrikeSharp **1.0.381**、InventorySimulator **3.8.3**（比上游包里的更新，不能降级） |
+| BotHider | 仍保持 `.disabled`：这只原生插件在 1.42 上会崩在 `tier0.dll+0xbc62c`，不影响强化人机 |
+
+**对局页改成 CS2BotImprover 的只读镜像**
+
+- 页面上所有来自模组的数值（预设、难度、bot_difficulty、机器人数量、回合时长、冻结、起始钱、C4、友伤、买雷、ECO、装备）**只解析、只展示**，工作台不再写入或覆盖模组的任何文件
+- 数据按游戏里的真实执行顺序合并：`gamemode_*.cfg` → `_offline` 变体 → `my_bot_*_config.cfg` → `bot_buy.cfg`
+- 难度档位按 `overrides/botprofile.vpk` 与 High/Medium/Low 的哈希比对得出，不是你选了什么，而是包里现在真正是哪一档
+- 在 Panel.exe 或 cfg 里改完，回工作台点「刷新读取」（或刷新页面）就能看到最新值；每次启动前也会重新读一遍再生成启动 cfg
+- 「写入插件配置 / 从插件读取」按钮已移除，`/api/botcfg` 的写入接口直接返回只读错误
+- 仍可编辑的只有启动参数：模式、地图、附加参数、是否直接进图
 
 ### v2.1.1 改了什么（跟进 CS2 2026-11-30 更新）
 
@@ -86,7 +107,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 ## 一、启动
 
-双击 **`CS2 Workbench v2.1.1.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
+双击 **`CS2 Workbench v2.2.1.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
 > 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
 - 单文件，不需要装 Python；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
@@ -112,7 +133,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 不用 `schtasks` / 计划任务，不用管理员权限，也不会往系统里塞服务。判断是否真的独立了：
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.1.1.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.2.1.exe'" |
   Select-Object ProcessId, ParentProcessId
 # 第一层父进程应该是 explorer.exe
 ```
@@ -337,7 +358,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v2.1.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+├─ CS2 Workbench v2.2.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
 ├─ server.py              本地服务端（标准库，无依赖）
 ├─ state.json             运行状态（模式、难度、对局参数、库存模型、官网缓存）
@@ -363,8 +384,8 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v2.1.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.1.1.exe`），改回原名或直接用都能跑
+- 每个版本一个 tag（`v1.0.1` … `v2.2.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.2.1.exe`），改回原名或直接用都能跑
 - 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：

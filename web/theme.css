@@ -1,5 +1,5 @@
 /* ============================================================
-   CS2 Workbench v2.1.1 — Windows 11 (Fluent) 界面
+   CS2 Workbench v2.2.1 — Windows 11 (Fluent) 界面
    Mica 分层底、8px 圆角卡片、Segoe UI Variable、系统强调色
    ============================================================ */
 
@@ -1262,4 +1262,85 @@ body.is-offline .app {
   padding: 10px 2px;
   font-size: 12.5px;
   color: var(--text-3);
+}
+
+/* ---------------- 对局：CS2BotImprover 只读镜像 ---------------- */
+
+.readout-banner {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-card);
+  background: var(--accent-soft);
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.readout-banner b {
+  flex: none;
+  color: var(--accent);
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.kv-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-card);
+  background: var(--stroke);
+  overflow: hidden;
+}
+
+.kv-row {
+  display: flex;
+  gap: 16px;
+  padding: 10px 14px;
+  background: var(--card-flat);
+}
+
+.kv-k { flex: none; width: 96px; font-size: 12.5px; color: var(--text-3); }
+.kv-v {
+  font-size: 12.5px;
+  color: var(--text-2);
+  font-family: var(--mono);
+  word-break: break-all;
+}
+
+.readout-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(158px, 1fr));
+  gap: 8px;
+}
+
+.readout {
+  padding: 10px 12px;
+  border: 1px solid var(--stroke);
+  border-radius: var(--r-card);
+  background: var(--card-flat);
+}
+
+.readout-k { font-size: 12px; color: var(--text-3); }
+.readout-v {
+  margin-top: 4px;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.readout-n {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-family: var(--mono);
+  word-break: break-all;
+}
+
+@media (max-width: 860px) {
+  .kv-row { flex-direction: column; gap: 2px; }
+  .kv-k { width: auto; }
 }

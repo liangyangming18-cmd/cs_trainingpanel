@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CS2 Workbench v2.1.1</title>
+<title>CS2 Workbench v2.2.1</title>
 <link rel="stylesheet" href="/web/theme.css">
 </head>
 <body>
@@ -15,7 +15,7 @@
       <div class="brand-mark">CS2</div>
       <div class="brand-txt">
         <div class="brand-name">Workbench</div>
-        <div class="brand-ver" id="brand-ver">v2.1.1</div>
+        <div class="brand-ver" id="brand-ver">v2.2.1</div>
       </div>
     </div>
 
@@ -96,9 +96,10 @@
         <div class="page-head head-row">
           <div>
             <h1>人机对局</h1>
-            <p>模式、难度、预设、机器人买什么、回合规则，改完自动保存；回「概览」点「启动游戏」即生效</p>
+            <p>本页只读取 <b>CS2BotImprover</b> 的当前设置，不会改动它；在它自己的面板里改完，回来点「刷新读取」即可</p>
           </div>
           <div class="head-side">
+            <button class="btn btn-accent keep-case" id="match-refresh">刷新读取</button>
             <button class="btn keep-case" id="open-bot-dir">打开 CS2BotImprover</button>
             <div class="head-path" id="bot-dir-path">—</div>
           </div>
@@ -127,7 +128,29 @@
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>模式与地图</h3><span class="card-no">A</span></div>
+          <div class="card-head"><h3>配置来源</h3><span class="card-no">A</span></div>
+          <div class="card-body">
+            <div class="readout-banner">
+              <b>只读镜像</b>
+              <span>下面的数值全部实时解析自 CS2BotImprover，工作台不写入、不覆盖它的任何文件</span>
+            </div>
+            <div class="kv-grid" id="botpkg-meta"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h3>当前生效配置</h3><span class="card-no">B</span></div>
+          <div class="card-body">
+            <div class="readout-grid" id="match-readout"></div>
+            <p class="field-note" id="readout-source">—</p>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h3>启动参数</h3><span class="card-no">C</span>
+            <span class="hint">只影响启动命令，不改 CS2BotImprover 的文件</span>
+          </div>
           <div class="card-body">
             <div class="field">
               <label>游戏模式</label>
@@ -137,75 +160,12 @@
               <label>地图 <span class="hint">启动时直接进这张图</span></label>
               <div class="map-grid" id="map-grid"></div>
             </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><h3>机器人</h3><span class="card-no">B</span></div>
-          <div class="card-body">
             <div class="field">
-              <label>难度档位 <span class="hint">决定 overrides/botprofile.vpk，免插件模式同样生效</span></label>
-              <div class="chip-row" id="diff-row"></div>
-              <p class="field-note" id="diff-note"></p>
-            </div>
-            <div class="grid-2">
-              <div class="field">
-                <label>瞄准习惯 <span class="hint">插件模式有效</span></label>
-                <div class="chip-row" id="aim-row">
-                  <button class="chip" data-aim="head">锁头</button>
-                  <button class="chip" data-aim="mixed">混合</button>
-                  <button class="chip" data-aim="body">锁身</button>
-                </div>
-                <p class="field-note">对应 <code>bot_aim</code>，进图后也可 <code>exec wb_inmatch</code></p>
-              </div>
-              <div class="field">
-                <label>投掷物 <span class="hint">插件模式有效</span></label>
-                <div class="chip-row" id="nades-row">
-                  <button class="chip" data-nades="off">禁用</button>
-                  <button class="chip" data-nades="less">少量</button>
-                  <button class="chip" data-nades="normal">正常</button>
-                  <button class="chip" data-nades="more">更多</button>
-                  <button class="chip" data-nades="max">狂丢</button>
-                </div>
-                <p class="field-note">对应 <code>bot_nades</code></p>
-              </div>
-            </div>
-            <div class="field">
-              <label>机器人数量 <span class="hint mono" id="quota-val">10</span></label>
-              <input type="range" id="quota" min="0" max="10" step="1" value="10">
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><h3>回合规则</h3><span class="card-no">C</span></div>
-          <div class="card-body">
-            <div class="grid-2">
-              <div class="field">
-                <label>回合时长（分钟） <span class="hint mono" id="roundtime-val">1.92</span></label>
-                <input type="range" id="roundtime" min="0.5" max="3" step="0.01" value="1.92">
-              </div>
-              <div class="field">
-                <label>冻结时间（秒） <span class="hint mono" id="freezetime-val">3</span></label>
-                <input type="range" id="freezetime" min="0" max="15" step="1" value="3">
-              </div>
-              <div class="field">
-                <label>起始金钱 <span class="hint mono" id="startmoney-val">800</span></label>
-                <input type="range" id="startmoney" min="0" max="16000" step="50" value="800">
-              </div>
-              <div class="field">
-                <label>C4 计时（秒） <span class="hint mono" id="c4timer-val">40</span></label>
-                <input type="range" id="c4timer" min="30" max="60" step="5" value="40">
-              </div>
+              <label>附加启动参数</label>
+              <input class="input mono" id="extraargs" placeholder="-disable_workshop_command_filtering …">
+              <p class="field-note">追加到启动命令末尾，留空即可</p>
             </div>
             <div class="setting-list">
-              <div class="setting-row">
-                <div class="setting-main">
-                  <div class="setting-t">友军伤害</div>
-                  <div class="setting-d">mp_friendlyfire</div>
-                </div>
-                <button class="switch" id="ff" role="switch" aria-label="友军伤害"></button>
-              </div>
               <div class="setting-row">
                 <div class="setting-main">
                   <div class="setting-t">启动时直接进图</div>
@@ -221,59 +181,8 @@
                 <button class="switch" id="applycmds" role="switch" aria-label="启动时应用 AI 设置"></button>
               </div>
             </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><h3>强化人机插件同步</h3><span class="card-no">D</span></div>
-          <div class="card-body">
-            <div class="field">
-              <label>机器人预设 <span class="hint">对应插件里的 <code>cfg/my_bot_*_config.cfg</code></span></label>
-              <div class="chip-row" id="preset-row"></div>
-              <p class="field-note" id="preset-note"></p>
-            </div>
-            <div class="grid-2">
-              <div class="field">
-                <label>机器人物品</label>
-                <div class="field-stack">
-                  <div class="chip-row" id="loadout-row"></div>
-                  <p class="field-note">写 <code>bot_loadout</code>，机器人按这套装备买枪</p>
-                </div>
-              </div>
-              <div class="field">
-                <label>经济与投掷物</label>
-                <div class="field-stack">
-                  <label class="mini-label">ECO 上限 <span class="hint mono" id="ecolimit-val">2800</span></label>
-                  <input type="range" id="ecolimit" min="0" max="8000" step="100" value="2800">
-                  <div class="setting-row setting-inline">
-                    <div class="setting-main"><div class="setting-t">允许机器人买雷</div></div>
-                    <button class="switch" id="botnades" role="switch" aria-label="允许机器人买雷"></button>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="sync-line">
-              <span class="sync-dot" id="sync-dot"></span>
-              <span id="sync-text">—</span>
-            </div>
-            <p class="field-note sync-path" id="sync-path">—</p>
             <div class="row-actions">
-              <button class="btn btn-accent keep-case" id="botcfg-save">写入插件配置</button>
-              <button class="btn keep-case" id="botcfg-read">从插件读取</button>
-              <button class="btn btn-subtle keep-case" id="open-bot-cfg">打开 cfg 目录</button>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head"><h3>附加启动参数</h3><span class="card-no">E</span></div>
-          <div class="card-body">
-            <div class="field">
-              <input class="input mono" id="extraargs" placeholder="-disable_workshop_command_filtering …">
-              <p class="field-note">会追加到启动命令末尾，留空即可</p>
-            </div>
-            <div class="row-actions">
-              <button class="btn keep-case" id="match-save">写入 cfg 文件</button>
+              <button class="btn keep-case" id="match-save">写入启动 cfg</button>
               <button class="btn btn-subtle keep-case" id="match-preview">查看生成的 cfg</button>
             </div>
           </div>
@@ -515,7 +424,7 @@
             <div class="ver-hero">
               <div class="vh-left">
                 <div class="vh-kicker">当前版本</div>
-                <div class="vh-ver mono" id="ver-current">v2.1.1</div>
+                <div class="vh-ver mono" id="ver-current">v2.2.1</div>
                 <div class="vh-rel" id="ver-relation">尚未检查更新</div>
               </div>
               <div class="row-actions">

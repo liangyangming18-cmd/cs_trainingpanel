@@ -230,7 +230,7 @@ function renderRail() {
   $("#rail-path").textContent = PATHS.csgo || "未定位安装目录";
   $("#top-mode").textContent = (META.modes[S.mode] || {}).label || S.mode;
   $("#top-diff").textContent = (META.difficulty[S.difficulty] || S.difficulty) + " 难度";
-  const ver = META.app ? "v" + META.app : "v2.1.1";
+  const ver = META.app ? "v" + META.app : "v2.2.1";
   const bv = $("#brand-ver");
   if (bv) bv.textContent = ver;
   document.title = `CS2 Workbench ${ver}`;
@@ -341,7 +341,8 @@ function renderOverview() {
 
 function renderMatch() {
   const m = S.match;
-  const botDir = (META && META.botDir) || "";
+  const pkg = (META && META.botpkg) || {};
+  const botDir = pkg.dir || (META && META.botDir) || "";
   const botBtn = $("#open-bot-dir");
   if (botBtn) {
     botBtn.disabled = !botDir;
@@ -350,6 +351,71 @@ function renderMatch() {
   const botPath = $("#bot-dir-path");
   if (botPath) botPath.textContent = botDir || "未找到 CS2BotImprover 目录";
 
+  // 配置来源：只展示，不提供任何写法
+  const metaBox = $("#botpkg-meta");
+  if (metaBox) {
+    const rows = [
+      ["目录", botDir || "—"],
+      ["面板版本", pkg.panel
+        ? `Panel.exe ${pkg.panel}${pkg.panelTime ? `（${pkg.panelTime}）` : ""}`
+        : "—"],
+      ["最近改动", pkg.updated || "—"],
+      ["当前预设", pkg.presetLabel
+        ? `${pkg.presetLabel} · ${pkg.presetFile || ""}`
+        : "—"],
+      ["规模", pkg.exists
+        ? `${pkg.cfgCount || 0} 个 cfg · ${pkg.pluginCount || 0} 个插件`
+        : "未找到模组包"],
+    ];
+    metaBox.innerHTML = rows.map(([k, v]) => `
+      <div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`).join("");
+  }
+
+  // 当前生效配置：全部来自模组包，只读
+  const readout = $("#match-readout");
+  if (readout) {
+    const v = pkg.values || {};
+    const onoff = (raw) => (raw === undefined || raw === ""
+      ? "—"
+      : (String(raw).startsWith("1") || String(raw).toLowerCase() === "true" ? "开" : "关"));
+    const loadoutLabel = (() => {
+      const raw = v.bot_loadout;
+      if (raw === undefined) return "—";
+      const clean = String(raw).replace(/"/g, "").trim();
+      for (const item of Object.values((META && META.loadouts) || {})) {
+        if ((item.line || "").replace(/"/g, "").trim() === clean) return item.label;
+      }
+      return clean || "随机购买";
+    })();
+    const items = [
+      ["预设", pkg.presetLabel || "—", pkg.presetFile || ""],
+      ["难度档位", pkg.difficultyLabel || pkg.difficulty || "—", "overrides/botprofile.vpk"],
+      ["bot_difficulty", v.bot_difficulty ?? "—", "逐 bot 难度的基准值"],
+      ["机器人数量", v.bot_quota ?? m.botQuota ?? "—", "bot_quota"],
+      ["回合时长", v.mp_roundtime ? `${v.mp_roundtime} 分钟` : "—", "mp_roundtime"],
+      ["冻结时间", v.mp_freezetime ? `${v.mp_freezetime} 秒` : "—", "mp_freezetime"],
+      ["起始金钱", v.mp_startmoney ? `$${v.mp_startmoney}` : "—", "mp_startmoney"],
+      ["C4 计时", v.mp_c4timer ? `${v.mp_c4timer} 秒` : "—", "mp_c4timer"],
+      ["友军伤害", onoff(v.mp_friendlyfire), "mp_friendlyfire"],
+      ["机器人买雷", onoff(v.bot_allow_grenades), "bot_allow_grenades"],
+      ["ECO 上限", v.bot_eco_limit ? `$${v.bot_eco_limit}` : "—", "bot_eco_limit"],
+      ["机器人物品", loadoutLabel, "bot_loadout"],
+    ];
+    readout.innerHTML = items.map(([label, value, note]) => `
+      <div class="readout">
+        <div class="readout-k">${esc(label)}</div>
+        <div class="readout-v">${esc(String(value))}</div>
+        <div class="readout-n">${esc(note)}</div>
+      </div>`).join("");
+  }
+  const src = $("#readout-source");
+  if (src) {
+    src.textContent = pkg.source
+      ? `实时解析自 ${pkg.source}`
+      : "还没找到预设 cfg：先在 CS2BotImprover 里跑一次 Panel 或安装模组";
+  }
+
+  // 启动参数（可编辑，只影响启动命令）
   $("#gamemode-row").innerHTML = Object.entries(META.gamemodes).map(([key, g]) => `
     <button class="chip ${m.gamemode === key ? "is-active" : ""}" data-gamemode="${key}">${esc(g.label)}</button>`).join("");
 
@@ -358,33 +424,10 @@ function renderMatch() {
       <b>${esc(id.replace("de_", "").replace("cs_", ""))}</b><span>${esc(cn)}</span>
     </button>`).join("");
 
-  $("#diff-row").innerHTML = Object.entries(META.difficulty).map(([key, label]) => `
-    <button class="chip ${S.difficulty === key ? "is-active" : ""}" data-diff="${key}">${esc(label)}</button>`).join("");
-  $("#diff-note").textContent = {
-    Low: "botprofile.vpk = Low：反应慢、精度低，适合练枪与熟悉地图",
-    Medium: "botprofile.vpk = Medium：按 HLTV 数据混合，默认推荐",
-    High: "botprofile.vpk = High：极限反应与准度，压枪与预瞄训练",
-  }[S.difficulty] || "";
-
-  $$("#aim-row .chip").forEach((b) => b.classList.toggle("is-active", b.dataset.aim === S.aim));
-  $$("#nades-row .chip").forEach((b) => b.classList.toggle("is-active", b.dataset.nades === S.nades));
-
-  $("#quota").value = m.botQuota;
-  $("#quota-val").textContent = m.botQuota;
-  $("#roundtime").value = m.roundTime;
-  $("#roundtime-val").textContent = m.roundTime;
-  $("#freezetime").value = m.freezeTime;
-  $("#freezetime-val").textContent = m.freezeTime;
-  $("#startmoney").value = m.startMoney;
-  $("#startmoney-val").textContent = m.startMoney;
-  $("#c4timer").value = m.c4timer ?? 40;
-  $("#c4timer-val").textContent = m.c4timer ?? 40;
   $("#extraargs").value = m.extraArgs || "";
-  $("#ff").classList.toggle("is-on", !!m.friendlyFire);
   $("#automap").classList.toggle("is-on", !!m.autoMap);
   $("#applycmds").classList.toggle("is-on", !!m.applyPluginCmds);
 
-  renderBotSync();
   renderCompat();
 }
 
@@ -487,60 +530,30 @@ function renderCompat() {
     `Metamod ${c.metamod || m.metamod || "?"}${c.metamodOk === false ? `（需 ${c.minMetamod || "2.0.0.1494"}+）` : ""}`,
     `换肤 ${(c.invsim && c.invsim.pkg) || "?"}${c.invsim && c.invsim.pkgPresent && !c.invsim.synced ? "（待更新）" : ""}`,
     boostOn ? "运行时：免插件强化" : c.suspended ? "模组已挂起" : c.mounts && c.mounts.metamod === false ? "Metamod 未挂载" : "模组已挂载",
-    `工作台 v${c.app || META.app || "2.1.1"}`,
+    `工作台 v${c.app || META.app || "2.2.1"}`,
   ].filter(Boolean);
   $("#compat-ver").textContent = bits.join(" · ");
 }
 
-function renderBotSync() {
-  const m = S.match;
-  const presets = (META && META.presets) || {};
-  const loadouts = (META && META.loadouts) || {};
-  const row = $("#preset-row");
-  if (!row) return;
-
-  row.innerHTML = Object.entries(presets).map(([key, p]) => `
-    <button class="chip ${m.preset === key ? "is-active" : ""}" data-preset="${key}">${esc(p.label)}</button>`).join("");
-  $("#preset-note").textContent = (presets[m.preset] || {}).desc || "";
-
-  $("#loadout-row").innerHTML = Object.entries(loadouts).map(([key, l]) => `
-    <button class="chip ${m.loadout === key ? "is-active" : ""}" data-loadout="${key}">${esc(l.label)}</button>`).join("");
-
-  $("#ecolimit").value = m.ecoLimit ?? 2800;
-  $("#ecolimit-val").textContent = m.ecoLimit ?? 2800;
-  $("#botnades").classList.toggle("is-on", !!m.botGrenades);
-
-  const info = (META && META.botcfg) || {};
-  const sync = (META && META.botSync) || {};
-  const dot = $("#sync-dot");
-  const ok = !!info.exists;
-  if (dot) dot.className = "sync-dot" + (ok ? " is-on" : " is-off");
-  $("#sync-text").textContent = ok
-    ? (sync.at
-        ? `与插件 cfg 已同步（${sync.at} · ${sync.newline === "CRLF" ? "CRLF" : "LF"}）`
-        : `当前生效：${(presets[m.preset] || {}).label || m.preset}，点「写入插件配置」落盘`)
-    : "还没找到插件的预设 cfg，先点「安装 / 更新模组」";
-  $("#sync-path").textContent = info.source || "—";
-}
-
 function collectMatch() {
+  const m = S.match;
   return {
-    gamemode: S.match.gamemode,
-    map: S.match.map,
-    botQuota: Number($("#quota").value),
-    roundTime: Number($("#roundtime").value),
-    freezeTime: Number($("#freezetime").value),
-    startMoney: Number($("#startmoney").value),
-    c4timer: Number($("#c4timer").value),
-    ecoLimit: Number($("#ecolimit").value),
-    preset: S.match.preset,
-    loadout: S.match.loadout,
-    botGrenades: $("#botnades").classList.contains("is-on"),
-    extraArgs: $("#extraargs").value.trim(),
-    friendlyFire: $("#ff").classList.contains("is-on"),
+    gamemode: m.gamemode,
+    map: m.map,
+    botQuota: m.botQuota,
+    roundTime: m.roundTime,
+    freezeTime: m.freezeTime,
+    startMoney: m.startMoney,
+    c4timer: m.c4timer,
+    ecoLimit: m.ecoLimit,
+    preset: m.preset,
+    loadout: m.loadout,
+    botGrenades: !!m.botGrenades,
+    extraArgs: ($("#extraargs").value || "").trim(),
+    friendlyFire: !!m.friendlyFire,
     autoMap: $("#automap").classList.contains("is-on"),
     applyPluginCmds: $("#applycmds").classList.contains("is-on"),
-    botDifficulty: S.match.botDifficulty,
+    botDifficulty: m.botDifficulty,
   };
 }
 
@@ -930,7 +943,7 @@ function fmtSize(bytes) {
 }
 
 function renderSettings() {
-  const cur = (META && META.app) || "2.1.1";
+  const cur = (META && META.app) || "2.2.1";
   const curEl = $("#ver-current");
   if (curEl) curEl.textContent = "v" + cur;
 
@@ -1047,7 +1060,7 @@ function renderActionbar() {
   const modeLabel = (META.modes[S.mode] || {}).label || S.mode;
   $("#ab-mode").textContent = modeLabel;
   const m = S.match;
-  const ver = META.app ? "v" + META.app : "v2.1.1";
+  const ver = META.app ? "v" + META.app : "v2.2.1";
   $("#ab-meta").textContent =
     `${m.map} · ${(META.gamemodes[m.gamemode] || {}).label || m.gamemode} · ${META.difficulty[S.difficulty] || S.difficulty} · -insecure · ${ver}`;
   renderHero();
@@ -1169,99 +1182,30 @@ function bind() {
     renderActionbar();
     markDirty();
   });
-  $("#diff-row").addEventListener("click", async (ev) => {
-    const chip = ev.target.closest("[data-diff]");
-    if (!chip) return;
-    const data = await api("/api/difficulty", { level: chip.dataset.diff });
-    if (data) {
-      applyState(data.state);
-      toast("难度已切换，下次启动生效");
+  $("#match-refresh").addEventListener("click", async () => {
+    const btn = $("#match-refresh");
+    btn.disabled = true;
+    btn.textContent = "读取中…";
+    try {
+      const data = await api("/api/state");
+      if (data) {
+        applyState(data);
+        toast("已重新读取 CS2BotImprover 的当前设置");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "刷新读取";
     }
   });
-  $("#aim-row").addEventListener("click", (ev) => {
-    const chip = ev.target.closest("[data-aim]");
-    if (!chip || chip.dataset.aim === S.aim) return;
-    S.aim = chip.dataset.aim;
-    renderMatch();
-    markDirty();
-  });
-  $("#nades-row").addEventListener("click", (ev) => {
-    const chip = ev.target.closest("[data-nades]");
-    if (!chip || chip.dataset.nades === S.nades) return;
-    S.nades = chip.dataset.nades;
-    renderMatch();
-    markDirty();
-  });
 
-  $("#quota").addEventListener("input", (ev) => {
-    $("#quota-val").textContent = ev.target.value;
+  $("#automap").addEventListener("click", () => {
+    $("#automap").classList.toggle("is-on");
     markDirty();
   });
-  $("#roundtime").addEventListener("input", (ev) => {
-    $("#roundtime-val").textContent = Number(ev.target.value).toFixed(2);
+  $("#applycmds").addEventListener("click", () => {
+    $("#applycmds").classList.toggle("is-on");
     markDirty();
   });
-  $("#freezetime").addEventListener("input", (ev) => {
-    $("#freezetime-val").textContent = ev.target.value;
-    markDirty();
-  });
-  $("#startmoney").addEventListener("input", (ev) => {
-    $("#startmoney-val").textContent = ev.target.value;
-    markDirty();
-  });
-  $("#c4timer").addEventListener("input", (ev) => {
-    $("#c4timer-val").textContent = ev.target.value;
-    markDirty();
-  });
-  $("#ecolimit").addEventListener("input", (ev) => {
-    $("#ecolimit-val").textContent = ev.target.value;
-    markDirty();
-  });
-  $("#botnades").addEventListener("click", () => {
-    $("#botnades").classList.toggle("is-on");
-    markDirty();
-  });
-
-  // 插件 cfg 同步（预设 / 机器人物品 / 经济）
-  async function pushBotCfg(patch, msg) {
-    const data = await api("/api/botcfg", { action: "save", ...patch });
-    if (!data) return null;
-    applyState(data.state);
-    if (msg) toast(msg);
-    return data;
-  }
-  $("#preset-row").addEventListener("click", (ev) => {
-    const chip = ev.target.closest("[data-preset]");
-    if (!chip || chip.dataset.preset === S.match.preset) return;
-    pushBotCfg({ preset: chip.dataset.preset }, "已切换预设并写回插件 cfg");
-  });
-  $("#loadout-row").addEventListener("click", (ev) => {
-    const chip = ev.target.closest("[data-loadout]");
-    if (!chip || chip.dataset.loadout === S.match.loadout) return;
-    pushBotCfg({ loadout: chip.dataset.loadout }, "机器人装备已同步到 bot_loadout");
-  });
-  $("#botcfg-save").addEventListener("click", () => {
-    pushBotCfg({
-      preset: S.match.preset,
-      loadout: S.match.loadout,
-      botGrenades: $("#botnades").classList.contains("is-on"),
-      ecoLimit: Number($("#ecolimit").value),
-      c4timer: Number($("#c4timer").value),
-    }, "已写入 CS2BotImprover 的 cfg");
-  });
-  $("#botcfg-read").addEventListener("click", async () => {
-    const data = await api("/api/botcfg", { action: "read" });
-    if (!data) return;
-    applyState(data.state);
-    toast("已从插件 cfg 读回当前设置");
-  });
-  $("#open-bot-cfg").addEventListener("click", () => api("/api/open", { target: "botcfgdir" }));
-
-  ["#ff", "#automap", "#applycmds"].forEach((id) =>
-    $(id).addEventListener("click", () => {
-      $(id).classList.toggle("is-on");
-      markDirty();
-    }));
 
   $("#match-save").addEventListener("click", () => saveMatch(false));
   $("#match-preview").addEventListener("click", async () => {

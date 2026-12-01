@@ -1,59 +1,65 @@
 CS2 WORKBENCH
-版本: v2.1.1
-程序名: CS2 Workbench v2.1.1.exe
-构建: 2026-12-01（适配 CS2 1.42.0.1 / build 27045800）
+版本: v2.2.1
+程序名: CS2 Workbench v2.2.1.exe
+构建: 2026-12-02（适配 CS2 1.42.0.1 / build 27045800，模组包 CS2BotImprover v1.4.10）
 
-本次跟进 CS2 2026-11-30 那版更新：换肤与强化人机在更新后集体失效，
-原因是游戏更新动了三处（不是插件本身坏了）。
+本次两件事：
+  1) 把 CS2BotImprover 整包升到上游 v1.4.10
+  2) 对局页改成 CS2BotImprover 的只读镜像（只显示、只读取，不回写）
 
-1) 这版更新到底弄坏了什么
-   - gameinfo.gi 被换回官方版 → csgo/addons/metamod 的挂载行没了，
-     Metamod 根本不会被加载，所有插件（换肤 / 强化人机）都不生效
-   - addons/counterstrikesharp 下的二进制被清空 → 只剩空目录，
-     plugins 和 configs 还在，但 CounterStrikeSharp 主程序与 API 没了
-   - 旧版 Metamod 钩不住新版 server.dll / engine2.dll
+1) 模组包升级到 v1.4.10
+   上游说明：修崩溃、新增 773 张贴纸与 8 个音乐盒、重构补丁、更新
+   Rush / Retake / DM / Casual / Armsrace 支持。
+   - Panel.exe 1.4.9 → 1.4.10
+   - 强化人机插件组（BotController / BotVision / BotAimImprover / BotBuy /
+     BotState / BotAI / BotRandomizer / NadeSystem / RoundDamageRecap）
+     全部替换成 1.4.10 版本
+   - cfg / overrides / backup/gameinfo.gi 按上游重铺
+   - 保留（比上游新，不能降级）：
+       Metamod 2.0.0.1494（上游自带 1491）
+       CounterStrikeSharp 1.0.381（与上游核心完全同哈希）
+       InventorySimulator 3.8.3（上游包不含换肤插件）
+   - BotHider 继续禁用：这只原生插件在 CS2 1.42 上会崩在 tier0.dll+0xbc62c，
+     与强化人机无关；文件保留为 BotHider.vdf.disabled / BotHiderImpl.off
 
-2) 组件全部升到适配版
-   - Metamod: 2.0.0-dev+1490 → 2.0.0.1494（对应本次游戏更新）
-   - CounterStrikeSharp: 1.0.381（补回 bin / api / shared / dotnet / lang / source 全套运行时）
-   - InventorySimulator: 3.5.2 → 3.8.3（换肤插件本体 + 签名库）
-   - 强化人机插件组（BotController / BotVision / BotAimImprover / BotBuy / BotState /
-     BotRandomizer / NadeSystem / RoundDamageRecap）保持就位，BotHider 继续禁用
+2) 对局页 = 只读镜像
+   以前工作台会把界面上的值写回 my_bot_*_config.cfg（和 Panel.exe 抢方向盘），
+   现在彻底改成单向读取：
+   - 只显示：预设、难度档位、bot_difficulty、机器人数量、回合时长、冻结时间、
+     起始金钱、C4 计时、友军伤害、机器人买雷、ECO 上限、机器人物品
+   - 数值来源按游戏真实执行顺序合并：
+       bot_buy.cfg → gamemode_<模式>.cfg → gamemode_<模式>_offline.cfg →
+       my_bot_<预设>_config.cfg
+   - 难度不看记忆值，直接对 overrides/botprofile.vpk 与 High/Medium/Low 做哈希比对
+   - 在 Panel.exe 或 cfg 里改完，回工作台点「刷新读取」即可看到最新状态；
+     每次启动游戏前也会重新读一遍再生成启动 cfg
+   - 已移除「写入插件配置」「从插件读取」，POST /api/botcfg 直接返回只读错误
+   - 仍可编辑的只剩启动参数：模式、地图、附加参数、直接进图、应用 AI 设置
 
-3) 「更新换肤与插件」升级成整套复原
-   原来是只替换 CSS 核心，现在按顺序补五样：
-   CSS 核心（含 dotnet 运行时）→ Metamod 二进制 → 插件挂载 vdf →
-   gameinfo.gi 挂载点 → 换肤插件本体与签名库
-   补的时候按「大小相同就跳过」，不重复备份、不反复写盘；
-   counterstrikesharp/configs 与库存配置一律不动
+3) 兼容性与自检（沿用 v2.1.1，未改逻辑）
+   - 运行时缺文件 / 挂载点丢失 / Metamod 偏旧 / 换肤非最新 四类故障分别识别
+   - 「更新换肤与插件」仍是整套复原：CSS 核心 → Metamod → vdf → gameinfo → 换肤
+   - 自检不再回写模组预设，只保证工作台的 wb_match.cfg 存在
 
-4) 兼容性体检更细
-   以前只比 CounterStrikeSharp 版本号，现在单独识别四种故障：
-   - 运行时文件缺失（哪个文件缺，直接点名）
-   - gameinfo.gi 挂载点丢失（Metamod 未挂载）
-   - Metamod 版本低于 2.0.0.1494
-   - 换肤插件与包内版本不一致（按 DLL 哈希比，不看目录名）
-   概览自检与设置页兼容卡片都会显示 游戏 / CSSharp / Metamod / 换肤 四项版本
-
-5) 部署也顺手补齐
-   「恢复完整模组」装完会自动检查挂载点，缺了就补，不再需要手动改 gameinfo.gi
-
-实测（单文件 exe）
-  - 游戏版本 1.42.0.1（build 27045800）
-  - 修复后：CSS 1.0.381 / Metamod 2.0.0-dev+1494 / 换肤 3.8.3 全部就位
-  - 兼容卡片显示已适配当前 CS2，换肤与强化人机可正常加载
+实测
+  - 面板识别到 Panel.exe 1.4.10，预设「常规强化」，难度「中等」（哈希比对）
+  - 生效值：bot_quota 10 / bot_difficulty 5 / mp_roundtime 1.92 / mp_freezetime 15 /
+    mp_startmoney 800 / mp_c4timer 50 / mp_eco_limit 2800 / ff 开 / 买雷 关
+  - 改包内 bot_quota 10→7，/api/state 立刻返回 7，恢复后又回到 10
+  - 调 /api/match 与 /api/botcfg 后，模组包 30+ 个 cfg/config.json 哈希与 mtime 全部未变
 
 仓库
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.1.1   源码即该 tag 下的提交
+  tag: v2.2.1   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.1.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+  CS2 Workbench v2.2.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
   server.py / web/ / tools/  源码
   README.md                  完整说明
   tools/publish.py           一条命令打包 + 发布
 
 已知限制
   - 窗口依赖 WebView2 运行时（Win11 预装；Win10 若缺失会自动退回浏览器）
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.1.1.exe
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.2.1.exe
+  - 对局页故意不提供编辑：想改难度 / 回合规则 / 装备，请用 CS2BotImprover 的 Panel.exe
   - CS2 每次大更新后仍建议点一次「更新换肤与插件」，让运行时跟着游戏走

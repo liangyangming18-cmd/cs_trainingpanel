@@ -1,34 +1,34 @@
-## v2.1.1 — 跟进 CS2 2026-11-30 更新，换肤与强化人机恢复
+## v2.2.1 — 模组包升到 CS2BotImprover v1.4.10，对局页改为只读镜像
 
-这次 CS2 更新后换肤和强化人机一起失效，根因不在插件本身，而是游戏更新动了三处：
+### 模组包升级（`D:\Klay\Downloads\CS2BotImprover`）
 
-| 被改坏的地方 | 后果 |
+按上游 [v1.4.10](https://github.com/ed0ard/CS2-Bot-Improver/releases/tag/v1.4.10) 整包更新，保留本地更新的运行时：
+
+| 组件 | 变化 |
 | --- | --- |
-| `gameinfo.gi` 换回官方版，`csgo/addons/metamod` 挂载行消失 | Metamod 不加载，所有插件形同不存在 |
-| `addons/counterstrikesharp` 下的二进制被清空 | 只剩空目录，CounterStrikeSharp 主程序与 API 都没了 |
-| 旧版 Metamod 钩不住新版 `server.dll` | 即使挂上也会闪退或签名失效 |
+| Panel.exe | 1.4.9 → **1.4.10** |
+| 强化人机插件组 | BotController / BotVision / BotAimImprover / BotBuy / BotState / BotAI / BotRandomizer / NadeSystem / RoundDamageRecap 全部换成 1.4.10 |
+| cfg / overrides | 预设与 botprofile 覆盖按 1.4.10 重铺，带入 Rush / Retake / DM / Casual / Armsrace 的新支持 |
+| Metamod | 保留 **2.0.0.1494**（上游自带 1491，不降级） |
+| CounterStrikeSharp | 保留 **1.0.381**（与上游核心同哈希） |
+| InventorySimulator | 保留 **3.8.3**（上游包不含换肤插件） |
+| BotHider | 继续 `.disabled`：1.42 上会崩在 `tier0.dll+0xbc62c`，不影响强化人机 |
 
-### 组件升级
+### 对局页：只读镜像
 
-- **Metamod** `2.0.0-dev+1490 → 2.0.0.1494`（对应本次游戏更新）
-- **CounterStrikeSharp** `1.0.381`（补齐 `bin / api / shared / dotnet / lang / source` 全套运行时）
-- **InventorySimulator** `3.5.2 → 3.8.3`（换肤插件本体 + 签名库）
-- 强化人机插件组原样保留，BotHider 继续禁用
+- 所有来自 CS2BotImprover 的数值只解析、只展示，**工作台不再写入或覆盖模组的任何文件**
+- 按游戏真实执行顺序合并：`bot_buy.cfg` → `gamemode_<mode>.cfg` → `_offline` 变体 → `my_bot_<preset>_config.cfg`
+- 难度档位用 `overrides/botprofile.vpk` 与 High/Medium/Low 哈希比对得出，显示的是包里真正生效的那一档
+- 在 Panel.exe 或 cfg 里改完，回工作台点「刷新读取」即可看到最新值；启动前也会重新读一遍
+- 移除「写入插件配置 / 从插件读取」，`POST /api/botcfg` 返回只读错误
+- 可编辑的只剩启动参数：模式、地图、附加参数、直接进图、应用 AI 设置
 
-### 工作台改动
+### 验证
 
-- **「更新换肤与插件」升级成整套复原**：CSS 核心（含 dotnet 运行时）→ Metamod 二进制 → 挂载 vdf → `gameinfo.gi` 挂载点 → 换肤插件与签名库；大小相同即跳过，`configs` 与库存配置不动
-- **兼容体检更细**：分别识别「运行时缺文件（点名哪个）/ 挂载点丢失 / Metamod 偏旧 / 换肤插件非最新」；概览自检与兼容卡片显示 游戏 / CSSharp / Metamod / 换肤 四项版本
-- **部署自动补挂载点**：「恢复完整模组」装完自动检查并补上 `gameinfo.gi` 的两行挂载
-- **模式与实际挂载同步**：修复后按 gameinfo 实际内容回写运行模式，不再出现「界面写着在线原版、实际挂着 Metamod」
-
-### 实测
-
-- 游戏 `1.42.0.1`（build `27045800`）
-- 三条故障路径逐一验证：删挂载点 → 报「Metamod 未挂载」→ 修复补回；删 `counterstrikesharp.dll` → 报「插件运行时不完整」→ 修复补回；换回 3.5.2 旧 dll → 报「换肤可升 3.8.3」→ 修复同步
-- 修复后兼容卡片显示「已适配 CS2 1.42.0.1」，CSS 1.0.381 / Metamod 2.0.0-dev+1494 / 换肤 3.8.3 全部就位
+- 改包内 `bot_quota` 10→7，接口与页面立刻显示 7；恢复后回到 10
+- 调 `/api/match` 与 `/api/botcfg` 后，包内 30+ 个 cfg / config.json 的哈希与 mtime 全部未变
+- 单文件 exe 冒烟：`app 2.2.1 / frozen True / mode offline / compat ok`
 
 ### 下载
 
-- `CS2.Workbench.v2.1.1.exe`（80.4 MB，单文件，双击即用）
-- GitHub 会把附件名空格换成点，下载后改回 `CS2 Workbench v2.1.1.exe` 或直接用都可以
+`CS2.Workbench.v2.2.1.exe`（GitHub 会把附件名里的空格换成点，改回原名或直接用都能跑）
