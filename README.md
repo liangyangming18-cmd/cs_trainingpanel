@@ -1,4 +1,4 @@
-# CS2 WORKBENCH v2.2.2
+# CS2 WORKBENCH v2.3.2
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
@@ -6,42 +6,19 @@
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
 - 界面：原生 HTML/CSS/JS，Windows 11 Fluent 风格（Mica 分层、8px 圆角、Segoe UI Variable、跟随系统明暗）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v2.2.2**（程序名就是 `CS2 Workbench v2.2.2.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v2.3.2**（程序名就是 `CS2 Workbench v2.3.2.exe`，界面左上角与底部命令栏同步显示）
 
-### v2.2.2 改了什么（对局页内嵌 CS2BotImprover，取消只读镜像）
+### v2.3.2 改了什么（基线退回 v2.1.1 + 一键升级 / 回退）
 
-v2.2.1 的只读镜像把对局页变成了只能看的看板，实际用起来必须来回切 Panel.exe。v2.2.2 直接把模组面板的能力搬进对局页：
-
-| 能力 | 说明 |
+| 改动 | 说明 |
 | --- | --- |
-| 直接改设置 | 难度档位、机器人数量、回合时长、冻结、起始钱、C4、友伤、瞄准习惯、投掷物、预设、装备、ECO、买雷全部可编辑，改完 0.4 秒自动落盘 |
-| 写回模组包 | 改动直接写进 `CS2BotImprover\cfg\my_bot_<预设>_config.cfg`，其余行（视野、反应、行为树参数）原样保留 |
-| 同步预设指针 | 换预设会把 `gamemode_<模式>.cfg` 和 `_offline` 变体里的 `exec my_bot_*` 一起改掉，否则游戏里加载的还是旧预设 |
-| 难度换 vpk | 切难度直接把 `overrides\<档>\botprofile.vpk` 复制成 `overrides\botprofile.vpk`，模组包与游戏目录两份一起换 |
-| 双写游戏目录 | 模组包与 `game\csgo\cfg` 保持一致，从 Panel.exe 启动还是从工作台启动，跑的都是同一套设置 |
-| 反向读取 | 顶栏「从模组重新读取」仍然保留：在 Panel.exe 里改完，点一下就能读回工作台 |
-| 首次改动留底 | 第一次改模组原文件前自动备份到 `botcfg-backup\`，后悔了能换回去 |
+| **功能基线回到 v2.1.1** | v2.2.1 的「只读镜像」和 v2.2.2 的「内嵌面板 + 回写模组包」都去掉了。对局页照旧能改能存，但只写工作台自己的 `game/csgo/cfg/wb_match.cfg` 与 `gamemode_<模式>_server.cfg`，**不再碰 `CS2BotImprover` 里的任何文件**——模组包设置归它自己的 `Panel.exe` 管 |
+| **组件保持不退回** | 模组包仍是 v1.4.10，Metamod `2.0.0.1494`、CounterStrikeSharp `1.0.381`、换肤 `3.8.3` 照旧 |
+| **设置页可一键换版本** | 「历史版本 / 回退」每个版本后面直接是「升级并安装 / 回退并安装 / 重新安装」：后台下载 Release 里的 exe（断点续传 + 重试 4 次）→ 校验 MZ 头与字节数 → 当前 exe 改名让位 → 新文件就位 → 拉起重启 → 老进程让出端口后退出 |
+| **进度看得见** | 版本卡片里有进度条（已下载 / 总大小）与阶段提示（下载 → 校验 → 替换 → 启动），换完页面自动刷新到新版本；失败会停在错误状态并说明原因，原程序不受影响 |
+| **保守边界** | 只认本仓库 Release 的 `.exe`、要求 > 5 MB 且有 MZ 头；只动工作台自己的程序文件，`state.json` / `ledger.json` / 库存 / 模组包一律不碰；换版本后开机自启的快捷方式会自动改指新文件名 |
 
-### v2.2.1 改了什么（对齐 CS2BotImprover v1.4.10；对局页只读镜像已在 v2.2.2 取消）
-
-**模组包升到 v1.4.10**（`CS2BotImprover`）
-
-| 组件 | 变化 |
-| --- | --- |
-| Panel.exe | 1.4.9 → **1.4.10** |
-| 强化人机插件组 | BotController / BotVision / BotAimImprover / BotBuy / BotState / BotAI / BotRandomizer / NadeSystem / RoundDamageRecap 全部换成 1.4.10 版 |
-| cfg / overrides | 预设与 botprofile 覆盖按 1.4.10 重铺；新增的 Rush / Retake / DM / Casual / Armsrace 支持一并带入 |
-| 保留项 | Metamod **2.0.0.1494**、CounterStrikeSharp **1.0.381**、InventorySimulator **3.8.3**（比上游包里的更新，不能降级） |
-| BotHider | 仍保持 `.disabled`：这只原生插件在 1.42 上会崩在 `tier0.dll+0xbc62c`，不影响强化人机 |
-
-**对局页改成 CS2BotImprover 的只读镜像**（v2.2.2 已取消，改为内嵌编辑）
-
-- 页面上所有来自模组的数值（预设、难度、bot_difficulty、机器人数量、回合时长、冻结、起始钱、C4、友伤、买雷、ECO、装备）**只解析、只展示**，工作台不再写入或覆盖模组的任何文件
-- 数据按游戏里的真实执行顺序合并：`gamemode_*.cfg` → `_offline` 变体 → `my_bot_*_config.cfg` → `bot_buy.cfg`
-- 难度档位按 `overrides/botprofile.vpk` 与 High/Medium/Low 的哈希比对得出，不是你选了什么，而是包里现在真正是哪一档
-- 在 Panel.exe 或 cfg 里改完，回工作台点「刷新读取」（或刷新页面）就能看到最新值；每次启动前也会重新读一遍再生成启动 cfg
-- 「写入插件配置 / 从插件读取」按钮已移除，`/api/botcfg` 的写入接口直接返回只读错误
-- 仍可编辑的只有启动参数：模式、地图、附加参数、是否直接进图
+> 想装回旧版不用再手动覆盖：设置 → 历史版本 / 回退 → 点「回退并安装」即可，装完页面自己刷新。
 
 ### v2.1.1 改了什么（跟进 CS2 2026-11-30 更新）
 
@@ -121,7 +98,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 ## 一、启动
 
-双击 **`CS2 Workbench v2.2.2.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
+双击 **`CS2 Workbench v2.3.2.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
 > 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
 - 单文件，不需要装 Python；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
@@ -147,7 +124,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 不用 `schtasks` / 计划任务，不用管理员权限，也不会往系统里塞服务。判断是否真的独立了：
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.2.2.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.3.2.exe'" |
   Select-Object ProcessId, ParentProcessId
 # 第一层父进程应该是 explorer.exe
 ```
@@ -372,7 +349,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v2.2.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+├─ CS2 Workbench v2.3.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
 ├─ server.py              本地服务端（标准库，无依赖）
 ├─ state.json             运行状态（模式、难度、对局参数、库存模型、官网缓存）
@@ -398,9 +375,9 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v2.2.2`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.2.2.exe`），改回原名或直接用都能跑
-- 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」
+- 每个版本一个 tag（`v1.0.1` … `v2.3.2`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.3.2.exe`），改回原名或直接用都能跑
+- 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」；点「升级 / 回退并安装」会直接下载 exe、替换自身并重启，不用手动拷文件
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：
 

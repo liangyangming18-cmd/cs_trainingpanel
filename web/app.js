@@ -230,7 +230,7 @@ function renderRail() {
   $("#rail-path").textContent = PATHS.csgo || "未定位安装目录";
   $("#top-mode").textContent = (META.modes[S.mode] || {}).label || S.mode;
   $("#top-diff").textContent = (META.difficulty[S.difficulty] || S.difficulty) + " 难度";
-  const ver = META.app ? "v" + META.app : "v2.2.1";
+  const ver = META.app ? "v" + META.app : "v2.3.2";
   const bv = $("#brand-ver");
   if (bv) bv.textContent = ver;
   document.title = `CS2 Workbench ${ver}`;
@@ -341,8 +341,7 @@ function renderOverview() {
 
 function renderMatch() {
   const m = S.match;
-  const pkg = (META && META.botpkg) || {};
-  const botDir = pkg.dir || (META && META.botDir) || "";
+  const botDir = (META && META.botDir) || "";
   const botBtn = $("#open-bot-dir");
   if (botBtn) {
     botBtn.disabled = !botDir;
@@ -351,78 +350,20 @@ function renderMatch() {
   const botPath = $("#bot-dir-path");
   if (botPath) botPath.textContent = botDir || "未找到 CS2BotImprover 目录";
 
-  // 配置来源：只展示，不提供任何写法
-  const metaBox = $("#botpkg-meta");
-  if (metaBox) {
-    const rows = [
-      ["目录", botDir || "—"],
-      ["面板版本", pkg.panel
-        ? `Panel.exe ${pkg.panel}${pkg.panelTime ? `（${pkg.panelTime}）` : ""}`
-        : "—"],
-      ["最近改动", pkg.updated || "—"],
-      ["当前预设", pkg.presetLabel
-        ? `${pkg.presetLabel} · ${pkg.presetFile || ""}`
-        : "—"],
-      ["规模", pkg.exists
-        ? `${pkg.cfgCount || 0} 个 cfg · ${pkg.pluginCount || 0} 个插件`
-        : "未找到模组包"],
-    ];
-    metaBox.innerHTML = rows.map(([k, v]) => `
-      <div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`).join("");
-  }
+  $("#gamemode-row").innerHTML = Object.entries(META.gamemodes).map(([key, g]) => `
+    <button class="chip ${m.gamemode === key ? "is-active" : ""}" data-gamemode="${key}">${esc(g.label)}</button>`).join("");
 
-  // 游戏内当前生效值：实时解析自模组包，作为编辑时的对照
-  const readout = $("#match-readout");
-  if (readout) {
-    const v = pkg.values || {};
-    const onoff = (raw) => (raw === undefined || raw === ""
-      ? "—"
-      : (String(raw).startsWith("1") || String(raw).toLowerCase() === "true" ? "开" : "关"));
-    const loadoutLabel = (() => {
-      const raw = v.bot_loadout;
-      if (raw === undefined) return "—";
-      const clean = String(raw).replace(/"/g, "").trim();
-      for (const item of Object.values((META && META.loadouts) || {})) {
-        if ((item.line || "").replace(/"/g, "").trim() === clean) return item.label;
-      }
-      return clean || "随机购买";
-    })();
-    const items = [
-      ["预设", pkg.presetLabel || "—", pkg.presetFile || ""],
-      ["难度档位", pkg.difficultyLabel || pkg.difficulty || "—", "overrides/botprofile.vpk"],
-      ["bot_difficulty", v.bot_difficulty ?? "—", "逐 bot 难度的基准值"],
-      ["机器人数量", v.bot_quota ?? m.botQuota ?? "—", "bot_quota"],
-      ["回合时长", v.mp_roundtime ? `${v.mp_roundtime} 分钟` : "—", "mp_roundtime"],
-      ["冻结时间", v.mp_freezetime ? `${v.mp_freezetime} 秒` : "—", "mp_freezetime"],
-      ["起始金钱", v.mp_startmoney ? `$${v.mp_startmoney}` : "—", "mp_startmoney"],
-      ["C4 计时", v.mp_c4timer ? `${v.mp_c4timer} 秒` : "—", "mp_c4timer"],
-      ["友军伤害", onoff(v.mp_friendlyfire), "mp_friendlyfire"],
-      ["机器人买雷", onoff(v.bot_allow_grenades), "bot_allow_grenades"],
-      ["ECO 上限", v.bot_eco_limit ? `$${v.bot_eco_limit}` : "—", "bot_eco_limit"],
-      ["机器人物品", loadoutLabel, "bot_loadout"],
-    ];
-    readout.innerHTML = items.map(([label, value, note]) => `
-      <div class="readout">
-        <div class="readout-k">${esc(label)}</div>
-        <div class="readout-v">${esc(String(value))}</div>
-        <div class="readout-n">${esc(note)}</div>
-      </div>`).join("");
-  }
-  const src = $("#readout-source");
-  if (src) {
-    src.textContent = pkg.source
-      ? `实时解析自 ${pkg.source}（本页改动会写回同一个模组包）`
-      : "还没找到预设 cfg：先在 CS2BotImprover 里跑一次 Panel，或在工作台里应用一次设置";
-  }
+  $("#map-grid").innerHTML = META.maps.map(([id, cn]) => `
+    <button class="map-cell ${m.map === id ? "is-active" : ""}" data-map="${id}">
+      <b>${esc(id.replace("de_", "").replace("cs_", ""))}</b><span>${esc(cn)}</span>
+    </button>`).join("");
 
-  // 机器人 / 回合规则 / 强化预设：全部可编辑，改完自动写回模组包 + 游戏 cfg
   $("#diff-row").innerHTML = Object.entries(META.difficulty).map(([key, label]) => `
     <button class="chip ${S.difficulty === key ? "is-active" : ""}" data-diff="${key}">${esc(label)}</button>`).join("");
   $("#diff-note").textContent = {
     Low: "botprofile.vpk = Low：反应慢、精度低，适合练枪与熟悉地图",
     Medium: "botprofile.vpk = Medium：按 HLTV 数据混合，默认推荐",
     High: "botprofile.vpk = High：极限反应与准度，压枪与预瞄训练",
-    custom: "当前 vpk 与三档原始文件都不一致：多半是你在 CS2BotImprover 里自己调过",
   }[S.difficulty] || "";
 
   $$("#aim-row .chip").forEach((b) => b.classList.toggle("is-active", b.dataset.aim === S.aim));
@@ -443,50 +384,8 @@ function renderMatch() {
   $("#automap").classList.toggle("is-on", !!m.autoMap);
   $("#applycmds").classList.toggle("is-on", !!m.applyPluginCmds);
 
-  $("#gamemode-row").innerHTML = Object.entries(META.gamemodes).map(([key, g]) => `
-    <button class="chip ${m.gamemode === key ? "is-active" : ""}" data-gamemode="${key}">${esc(g.label)}</button>`).join("");
-
-  $("#map-grid").innerHTML = META.maps.map(([id, cn]) => `
-    <button class="map-cell ${m.map === id ? "is-active" : ""}" data-map="${id}">
-      <b>${esc(id.replace("de_", "").replace("cs_", ""))}</b><span>${esc(cn)}</span>
-    </button>`).join("");
-
   renderBotSync();
   renderCompat();
-}
-
-function renderBotSync() {
-  const m = S.match;
-  const presets = (META && META.presets) || {};
-  const loadouts = (META && META.loadouts) || {};
-  const row = $("#preset-row");
-  if (!row) return;
-
-  row.innerHTML = Object.entries(presets).map(([key, p]) => `
-    <button class="chip ${m.preset === key ? "is-active" : ""}" data-preset="${key}">${esc(p.label)}</button>`).join("");
-  $("#preset-note").textContent = (presets[m.preset] || {}).desc || "";
-
-  $("#loadout-row").innerHTML = Object.entries(loadouts).map(([key, l]) => `
-    <button class="chip ${m.loadout === key ? "is-active" : ""}" data-loadout="${key}">${esc(l.label)}</button>`).join("");
-
-  $("#ecolimit").value = m.ecoLimit ?? 2800;
-  $("#ecolimit-val").textContent = m.ecoLimit ?? 2800;
-  $("#botnades").classList.toggle("is-on", !!m.botGrenades);
-
-  const pkg = (META && META.botpkg) || {};
-  const sync = (META && META.botSync) || {};
-  const dot = $("#sync-dot");
-  const ok = !!pkg.exists;
-  if (dot) dot.className = "sync-dot" + (ok ? " is-on" : " is-off");
-  const count = (sync.files || []).length;
-  $("#sync-text").textContent = ok
-    ? (sync.at
-        ? `已写回模组包（${sync.at}${count ? ` · ${count} 个文件` : " · 无变化"}）`
-        : `当前生效：${pkg.presetLabel || (presets[m.preset] || {}).label || m.preset}，点「应用设置到模组包」落盘`)
-    : "还没找到 CS2BotImprover 的预设 cfg，先检查上面的模组目录";
-  $("#sync-path").textContent = pkg.dir
-    ? `${pkg.dir}\\cfg\\${pkg.presetFile || (presets[m.preset] || {}).file || ""}`
-    : "—";
 }
 
 function renderCompat() {
@@ -588,30 +487,60 @@ function renderCompat() {
     `Metamod ${c.metamod || m.metamod || "?"}${c.metamodOk === false ? `（需 ${c.minMetamod || "2.0.0.1494"}+）` : ""}`,
     `换肤 ${(c.invsim && c.invsim.pkg) || "?"}${c.invsim && c.invsim.pkgPresent && !c.invsim.synced ? "（待更新）" : ""}`,
     boostOn ? "运行时：免插件强化" : c.suspended ? "模组已挂起" : c.mounts && c.mounts.metamod === false ? "Metamod 未挂载" : "模组已挂载",
-    `工作台 v${c.app || META.app || "2.2.1"}`,
+    `工作台 v${c.app || META.app || "2.3.2"}`,
   ].filter(Boolean);
   $("#compat-ver").textContent = bits.join(" · ");
 }
 
-function collectMatch() {
+function renderBotSync() {
   const m = S.match;
+  const presets = (META && META.presets) || {};
+  const loadouts = (META && META.loadouts) || {};
+  const row = $("#preset-row");
+  if (!row) return;
+
+  row.innerHTML = Object.entries(presets).map(([key, p]) => `
+    <button class="chip ${m.preset === key ? "is-active" : ""}" data-preset="${key}">${esc(p.label)}</button>`).join("");
+  $("#preset-note").textContent = (presets[m.preset] || {}).desc || "";
+
+  $("#loadout-row").innerHTML = Object.entries(loadouts).map(([key, l]) => `
+    <button class="chip ${m.loadout === key ? "is-active" : ""}" data-loadout="${key}">${esc(l.label)}</button>`).join("");
+
+  $("#ecolimit").value = m.ecoLimit ?? 2800;
+  $("#ecolimit-val").textContent = m.ecoLimit ?? 2800;
+  $("#botnades").classList.toggle("is-on", !!m.botGrenades);
+
+  const info = (META && META.botcfg) || {};
+  const sync = (META && META.botSync) || {};
+  const dot = $("#sync-dot");
+  const ok = !!info.exists;
+  if (dot) dot.className = "sync-dot" + (ok ? " is-on" : " is-off");
+  $("#sync-text").textContent = ok
+    ? (sync.at
+        ? `与插件 cfg 已同步（${sync.at} · ${sync.newline === "CRLF" ? "CRLF" : "LF"}）`
+        : `当前生效：${(presets[m.preset] || {}).label || m.preset}，点「写入插件配置」落盘`)
+    : "还没找到插件的预设 cfg，先点「安装 / 更新模组」";
+  $("#sync-path").textContent = info.source || "—";
+}
+
+function collectMatch() {
   return {
-    gamemode: m.gamemode,
-    map: m.map,
+    gamemode: S.match.gamemode,
+    map: S.match.map,
     botQuota: Number($("#quota").value),
     roundTime: Number($("#roundtime").value),
     freezeTime: Number($("#freezetime").value),
     startMoney: Number($("#startmoney").value),
     c4timer: Number($("#c4timer").value),
     ecoLimit: Number($("#ecolimit").value),
-    preset: m.preset,
-    loadout: m.loadout,
+    preset: S.match.preset,
+    loadout: S.match.loadout,
     botGrenades: $("#botnades").classList.contains("is-on"),
-    extraArgs: ($("#extraargs").value || "").trim(),
+    extraArgs: $("#extraargs").value.trim(),
     friendlyFire: $("#ff").classList.contains("is-on"),
     autoMap: $("#automap").classList.contains("is-on"),
     applyPluginCmds: $("#applycmds").classList.contains("is-on"),
-    botDifficulty: m.botDifficulty,
+    botDifficulty: S.match.botDifficulty,
   };
 }
 
@@ -993,6 +922,7 @@ function renderLogs() {
 /* ---------------- 设置 ---------------- */
 
 const UPDATE = { data: null, loading: false };
+const INSTALL = { running: "", timer: 0, last: null };
 
 function fmtSize(bytes) {
   const n = Number(bytes || 0);
@@ -1001,7 +931,7 @@ function fmtSize(bytes) {
 }
 
 function renderSettings() {
-  const cur = (META && META.app) || "2.2.1";
+  const cur = (META && META.app) || "2.3.2";
   const curEl = $("#ver-current");
   if (curEl) curEl.textContent = "v" + cur;
 
@@ -1053,6 +983,9 @@ function renderSettings() {
         const badge = v.relation === "current" ? `<span class="vr-badge is-cur">CURRENT</span>`
           : v.relation === "newer" ? `<span class="vr-badge is-new">新版</span>`
             : `<span class="vr-badge">可回退</span>`;
+        const label = v.relation === "current" ? "重新安装" : (v.relation === "newer" ? "升级并安装" : "回退并安装");
+        const busy = INSTALL.running ? "disabled" : "";
+        const btnCls = v.relation === "current" ? "btn btn-subtle" : "btn btn-accent";
         return `
         <div class="ver-row">
           <div class="vr-main">
@@ -1060,7 +993,7 @@ function renderSettings() {
             <div class="vr-sub">${esc(v.published || "—")}${exe ? " · " + esc(exe.name) + " " + esc(fmtSize(exe.size)) : " · 该版本没上传 exe"}</div>
           </div>
           <div class="row-actions">
-            ${exe ? `<button class="btn keep-case btn-sm" data-dl="${esc(exe.url)}">下载</button>` : ""}
+            ${exe ? `<button class="${btnCls} keep-case btn-sm" data-install="${esc(v.tag)}" ${busy}>${label}</button>` : ""}
             <button class="btn btn-subtle keep-case btn-sm" data-page="${esc(v.page || "")}">发布页</button>
           </div>
         </div>`;
@@ -1112,13 +1045,157 @@ async function checkUpdate() {
   return d;
 }
 
+/* ---------------- 一键升级 / 回退 ---------------- */
+
+function verParts(v) {
+  return String(v || "").replace(/^[vV]/, "").split(".").map((n) => parseInt(n, 10) || 0);
+}
+
+function verCmp(a, b) {
+  const pa = verParts(a);
+  const pb = verParts(b);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i += 1) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+function fmtMB(n) {
+  const v = Number(n || 0);
+  return v ? (v / 1048576).toFixed(1) + " MB" : "—";
+}
+
+function renderInstall(p) {
+  const panel = $("#upd-panel");
+  if (!panel) return;
+  if (!p || p.state === "idle") {
+    panel.classList.add("is-hidden");
+    return;
+  }
+  panel.classList.remove("is-hidden");
+  const tag = p.tag || INSTALL.running || "";
+  const titles = {
+    fetching: `正在准备 ${tag}`,
+    downloading: `正在下载 ${tag}`,
+    verifying: `正在校验 ${tag}`,
+    switching: `正在切换到 ${tag}`,
+    done: `已切换到 ${tag}`,
+    error: `安装 ${tag} 失败`,
+  };
+  $("#upd-title").textContent = titles[p.state] || p.msg || "处理中…";
+  const pct = Math.max(0, Math.min(100, Number(p.pct) || 0));
+  const showPct = ["downloading", "verifying", "switching", "done"].includes(p.state);
+  $("#upd-pct").textContent = showPct ? pct + "%" : "";
+  const fill = $("#upd-fill");
+  fill.style.width = (showPct ? Math.max(pct, 3) : 6) + "%";
+  fill.classList.toggle("is-error", p.state === "error");
+
+  let note = p.msg || "";
+  if (p.state === "downloading" && p.total) {
+    note = `${fmtMB(p.got)} / ${fmtMB(p.total)}`;
+  }
+  if (p.state === "error") note = p.error || "下载或替换失败，可到发布页手动下载";
+  if (p.state === "done") note = "新版本正在启动，页面会自动刷新…";
+  $("#upd-note").textContent = note;
+  $("#upd-close").classList.toggle("is-hidden", !["error", "done", "idle"].includes(p.state));
+}
+
+function stopInstallPolling() {
+  if (INSTALL.timer) clearTimeout(INSTALL.timer);
+  INSTALL.timer = 0;
+}
+
+async function waitForNewVersion(cur, deadline) {
+  // 老实例退出、新实例解包启动都要时间：直接问 /api/ping 的版本号
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch("/api/ping", { cache: "no-store" });
+      if (res.ok) {
+        const p = await res.json();
+        if (p && p.version && p.version !== cur) return p.version;
+      }
+    } catch (_) { /* 服务正在重启，正常 */ }
+    await new Promise((r) => setTimeout(r, 900));
+  }
+  return "";
+}
+
+async function pollInstall(cur) {
+  stopInstallPolling();
+  const tick = async () => {
+    let p = null;
+    try {
+      const res = await fetch("/api/update/progress", { cache: "no-store" });
+      if (res.ok) p = await res.json();
+    } catch (_) { /* 旧进程已退出，继续等新版本 */ }
+    INSTALL.last = p;
+    if (p) renderInstall(p);
+
+    if (p && p.state === "error") {
+      INSTALL.running = "";
+      renderSettings();
+      toast(p.error || "安装失败", true);
+      return;
+    }
+    if (p && p.state === "done") {
+      renderInstall(p);
+      const version = await waitForNewVersion(cur, Date.now() + 90000);
+      if (version) {
+        location.reload();
+      } else {
+        INSTALL.running = "";
+        renderSettings();
+        renderInstall({ ...p, state: "error", tag: p.tag, error: "新版本没能启动：请到工作台目录双击新的 exe（旧版本已改名为 *.old.exe）" });
+      }
+      return;
+    }
+    INSTALL.timer = setTimeout(tick, 800);
+  };
+  tick();
+}
+
+async function startInstall(tag) {
+  if (INSTALL.running) return null;
+  const cur = (META && META.app) || "";
+  const ver = String(tag).replace(/^[vV]/, "");
+  const relation = verCmp(ver, cur) === 0 ? "重装" : (verCmp(ver, cur) > 0 ? "升级" : "回退");
+  INSTALL.running = tag;
+  INSTALL.last = null;
+  renderSettings();
+  renderInstall({ state: "fetching", tag, pct: 0, msg: `正在准备${relation}到 ${tag}…` });
+  let payload = null;
+  try {
+    const res = await fetch("/api/update/install", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ tag }),
+      cache: "no-store",
+    });
+    payload = await res.json();
+  } catch (err) {
+    payload = { ok: false, error: "请求工作台失败，服务可能刚重启" };
+  }
+  if (!payload || !payload.ok) {
+    const msg = (payload && payload.error) || "安装请求失败";
+    INSTALL.running = "";
+    renderSettings();
+    renderInstall({ state: "error", tag, pct: 0, msg: "安装失败", error: msg });
+    toast(msg, true);
+    return null;
+  }
+  toast(`正在${relation}到 ${tag}，下载完成后工作台会自己重启`);
+  pollInstall(cur);
+  return payload;
+}
+
 /* ---------------- 底部条 ---------------- */
 
 function renderActionbar() {
   const modeLabel = (META.modes[S.mode] || {}).label || S.mode;
   $("#ab-mode").textContent = modeLabel;
   const m = S.match;
-  const ver = META.app ? "v" + META.app : "v2.2.1";
+  const ver = META.app ? "v" + META.app : "v2.3.2";
   $("#ab-meta").textContent =
     `${m.map} · ${(META.gamemodes[m.gamemode] || {}).label || m.gamemode} · ${META.difficulty[S.difficulty] || S.difficulty} · -insecure · ${ver}`;
   renderHero();
@@ -1175,7 +1252,7 @@ async function saveMatch(silent) {
   SAVE.pending = false;
   applyState(data.state);
   setSaveState("已保存");
-  if (!silent) toast("已写回 CS2BotImprover 与 cfg/wb_match.cfg");
+  if (!silent) toast("已写入 cfg/wb_match.cfg");
   return data;
 }
 
@@ -1223,10 +1300,6 @@ function bind() {
     const data = await api("/api/open", { target: "bot" });
     if (data) toast("已在资源管理器中打开 CS2BotImprover");
   });
-  $("#open-bot-cfg").addEventListener("click", async () => {
-    const data = await api("/api/open", { target: "botcfgdir" });
-    if (data) toast("已打开模组的 cfg 目录");
-  });
 
   $("#gamemode-row").addEventListener("click", (ev) => {
     const chip = ev.target.closest("[data-gamemode]");
@@ -1244,19 +1317,15 @@ function bind() {
     renderActionbar();
     markDirty();
   });
-
-  // 难度：直接换 overrides/botprofile.vpk（模组包 + 游戏目录一起）
   $("#diff-row").addEventListener("click", async (ev) => {
     const chip = ev.target.closest("[data-diff]");
-    if (!chip || chip.dataset.diff === S.difficulty) return;
-    const level = chip.dataset.diff;
-    const data = await api("/api/difficulty", { level });
+    if (!chip) return;
+    const data = await api("/api/difficulty", { level: chip.dataset.diff });
     if (data) {
       applyState(data.state);
-      toast(`难度已切到 ${level}，模组包与游戏目录的 botprofile.vpk 都已更新`);
+      toast("难度已切换，下次启动生效");
     }
   });
-
   $("#aim-row").addEventListener("click", (ev) => {
     const chip = ev.target.closest("[data-aim]");
     if (!chip || chip.dataset.aim === S.aim) return;
@@ -1271,98 +1340,76 @@ function bind() {
     renderMatch();
     markDirty();
   });
+
+  $("#quota").addEventListener("input", (ev) => {
+    $("#quota-val").textContent = ev.target.value;
+    markDirty();
+  });
+  $("#roundtime").addEventListener("input", (ev) => {
+    $("#roundtime-val").textContent = Number(ev.target.value).toFixed(2);
+    markDirty();
+  });
+  $("#freezetime").addEventListener("input", (ev) => {
+    $("#freezetime-val").textContent = ev.target.value;
+    markDirty();
+  });
+  $("#startmoney").addEventListener("input", (ev) => {
+    $("#startmoney-val").textContent = ev.target.value;
+    markDirty();
+  });
+  $("#c4timer").addEventListener("input", (ev) => {
+    $("#c4timer-val").textContent = ev.target.value;
+    markDirty();
+  });
+  $("#ecolimit").addEventListener("input", (ev) => {
+    $("#ecolimit-val").textContent = ev.target.value;
+    markDirty();
+  });
+  $("#botnades").addEventListener("click", () => {
+    $("#botnades").classList.toggle("is-on");
+    markDirty();
+  });
+
+  // 插件 cfg 同步（预设 / 机器人物品 / 经济）
+  async function pushBotCfg(patch, msg) {
+    const data = await api("/api/botcfg", { action: "save", ...patch });
+    if (!data) return null;
+    applyState(data.state);
+    if (msg) toast(msg);
+    return data;
+  }
   $("#preset-row").addEventListener("click", (ev) => {
     const chip = ev.target.closest("[data-preset]");
     if (!chip || chip.dataset.preset === S.match.preset) return;
-    S.match.preset = chip.dataset.preset;
-    renderMatch();
-    markDirty();
+    pushBotCfg({ preset: chip.dataset.preset }, "已切换预设并写回插件 cfg");
   });
   $("#loadout-row").addEventListener("click", (ev) => {
     const chip = ev.target.closest("[data-loadout]");
     if (!chip || chip.dataset.loadout === S.match.loadout) return;
-    S.match.loadout = chip.dataset.loadout;
-    renderMatch();
-    markDirty();
+    pushBotCfg({ loadout: chip.dataset.loadout }, "机器人装备已同步到 bot_loadout");
   });
+  $("#botcfg-save").addEventListener("click", () => {
+    pushBotCfg({
+      preset: S.match.preset,
+      loadout: S.match.loadout,
+      botGrenades: $("#botnades").classList.contains("is-on"),
+      ecoLimit: Number($("#ecolimit").value),
+      c4timer: Number($("#c4timer").value),
+    }, "已写入 CS2BotImprover 的 cfg");
+  });
+  $("#botcfg-read").addEventListener("click", async () => {
+    const data = await api("/api/botcfg", { action: "read" });
+    if (!data) return;
+    applyState(data.state);
+    toast("已从插件 cfg 读回当前设置");
+  });
+  $("#open-bot-cfg").addEventListener("click", () => api("/api/open", { target: "botcfgdir" }));
 
-  const sliderPairs = [
-    ["quota", "quota-val", "botQuota"],
-    ["roundtime", "roundtime-val", "roundTime"],
-    ["freezetime", "freezetime-val", "freezeTime"],
-    ["startmoney", "startmoney-val", "startMoney"],
-    ["c4timer", "c4timer-val", "c4timer"],
-    ["ecolimit", "ecolimit-val", "ecoLimit"],
-  ];
-  sliderPairs.forEach(([id, labelId, field]) => {
-    const el = $("#" + id);
-    el.addEventListener("input", () => {
-      const raw = el.value;
-      $("#" + labelId).textContent = raw;
-      S.match[field] = field === "roundTime" ? Number(raw) : Number(raw);
+  ["#ff", "#automap", "#applycmds"].forEach((id) =>
+    $(id).addEventListener("click", () => {
+      $(id).classList.toggle("is-on");
       markDirty();
-    });
-  });
-
-  [["ff", "friendlyFire"], ["botnades", "botGrenades"]].forEach(([id, field]) => {
-    $("#" + id).addEventListener("click", () => {
-      $("#" + id).classList.toggle("is-on");
-      S.match[field] = $("#" + id).classList.contains("is-on");
-      markDirty();
-    });
-  });
-  $("#automap").addEventListener("click", () => {
-    $("#automap").classList.toggle("is-on");
-    S.match.autoMap = $("#automap").classList.contains("is-on");
-    markDirty();
-  });
-  $("#applycmds").addEventListener("click", () => {
-    $("#applycmds").classList.toggle("is-on");
-    S.match.applyPluginCmds = $("#applycmds").classList.contains("is-on");
-    markDirty();
-  });
-
-  $("#match-refresh").addEventListener("click", async () => {
-    const btn = $("#match-refresh");
-    btn.disabled = true;
-    btn.textContent = "读取中…";
-    try {
-      const data = await api("/api/botcfg", { action: "read" });
-      if (data) {
-        applyState(data.state);
-        toast("已从 CS2BotImprover 重新读取当前设置");
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "从模组重新读取";
-    }
-  });
-
-  // 显式落盘：一次写全（预设 cfg + gamemode 指针 + 难度 vpk + 游戏 cfg）
-  $("#botcfg-save").addEventListener("click", async () => {
-    const btn = $("#botcfg-save");
-    btn.disabled = true;
-    btn.textContent = "写入中…";
-    try {
-      const data = await api("/api/botcfg", {
-        action: "write",
-        match: collectMatch(),
-        aim: S.aim,
-        nades: S.nades,
-        difficulty: S.difficulty,
-      });
-      if (data) {
-        applyState(data.state);
-        const files = (data.result && data.result.files) || [];
-        toast(files.length
-          ? `已写入 CS2BotImprover（${files.length} 个文件）与游戏 cfg`
-          : "设置已应用：模组包内容没有变化");
-      }
-    } finally {
-      btn.disabled = false;
-      btn.textContent = "应用设置到模组包";
-    }
-  });
+    }));
 
   $("#match-save").addEventListener("click", () => saveMatch(false));
   $("#match-preview").addEventListener("click", async () => {
@@ -1404,14 +1451,23 @@ function bind() {
   });
   const verList = $("#ver-list");
   if (verList) verList.addEventListener("click", async (ev) => {
-    const dl = ev.target.closest("[data-dl]");
-    if (dl && dl.dataset.dl) {
-      await api("/api/open-url", { url: dl.dataset.dl });
-      toast("已用浏览器打开下载链接，下载后替换同名 exe 即可");
+    const inst = ev.target.closest("[data-install]");
+    if (inst && inst.dataset.install) {
+      ev.preventDefault();
+      inst.disabled = true;
+      await startInstall(inst.dataset.install);
+      inst.disabled = false;
       return;
     }
     const page = ev.target.closest("[data-page]");
     if (page && page.dataset.page) await api("/api/open-url", { url: page.dataset.page });
+  });
+  const updClose = $("#upd-close");
+  if (updClose) updClose.addEventListener("click", () => {
+    stopInstallPolling();
+    INSTALL.running = "";
+    renderInstall({ state: "idle" });
+    renderSettings();
   });
 
   // 外观

@@ -57,6 +57,16 @@ TAKEOVER = "--takeover" in _ARGS
 if "--no-browser" in _ARGS:
     os.environ["WB_NO_BROWSER"] = "1"
 
+# 「升级 / 回退」拉起的新实例：先等老进程退出，再接管端口
+HANDOFF_PID = 0
+if "--handoff" in _ARGS:
+    _hi = _ARGS.index("--handoff")
+    if len(sys.argv) > _hi + 2:
+        try:
+            HANDOFF_PID = int(sys.argv[_hi + 2])
+        except ValueError:
+            HANDOFF_PID = 0
+
 
 def _writable_dir(preferred: Path) -> Path:
     """优先用 exe 所在目录（便携），不可写时退到 %LOCALAPPDATA%。"""
@@ -1290,34 +1300,16 @@ def set_mode(state: dict, paths: dict, mode: str) -> None:
 
 
 def set_difficulty(state: dict, paths: dict, level: str) -> None:
-    """切难度：模组包与游戏目录的 overrides/botprofile.vpk 一起换。
-
-    CS2BotImprover 面板改的也是模组包根目录这个文件，所以两处必须一致，
-    否则下次部署/自检会把游戏目录覆盖回旧档位。
-    """
     if level not in ("Low", "Medium", "High"):
         raise RuntimeError("难度只能是 Low / Medium / High")
     csgo = paths["csgo"]
-    pkg_root = Path(bot_improver_dir(state) or PKG_BOT)
-    src = next((p for p in (pkg_root / "overrides" / level / "botprofile.vpk",
-                            csgo / "overrides" / level / "botprofile.vpk")
-                if p.is_file() and p.stat().st_size > 0), None)
-    if src is None:
+    src = csgo / "overrides" / level / "botprofile.vpk"
+    if not src.exists():
+        src = PKG_BOT / "overrides" / level / "botprofile.vpk"
+    if not src.exists():
         raise RuntimeError(f"缺少难度文件：overrides/{level}/botprofile.vpk")
-
-    # 1) 模组包本体 —— 内嵌编辑，改的就是它自己那份
-    pkg_dst = pkg_root / "overrides" / "botprofile.vpk"
-    if pkg_dst.parent.is_dir() and src.resolve() != pkg_dst.resolve():
-        try:
-            if not pkg_dst.is_file() or _sha256(pkg_dst) != _sha256(src):
-                _backup_cfg_once(pkg_dst)
-                shutil.copy2(src, pkg_dst)
-        except OSError as exc:  # noqa: BLE001
-            log(state, f"写入模组难度文件失败：{exc}", "error")
-
-    # 2) 游戏目录（运行时真正加载的那份）
     ledger = Ledger(csgo)
-    ledger.put(pkg_dst if pkg_dst.is_file() else src, csgo / "overrides" / "botprofile.vpk")
+    ledger.put(src, csgo / "overrides" / "botprofile.vpk")
     ledger.save()
     state["difficulty"] = level
     log(state, f"人机难度 → {DIFFICULTY_LABEL[level]}")
@@ -1528,15 +1520,14 @@ def write_cfgs(state: dict, paths: dict) -> dict:
         ledger.put_text(cfg_dir / name, text)
     ledger.save()
     log(state, f"已写入配置：wb_match.cfg / gamemode_{mode}_server.cfg")
-    # 界面上那几项也直接落到 CS2BotImprover 的预设 cfg（模组包 + 游戏目录两份），
-    # 这样无论从工作台启动还是自己点 Panel.exe 开游戏，跑的都是同一套设置。
+    # 顺手把插件自己的预设 cfg 也改成一致的（两边都写，避免下次部署把它覆盖回旧值）
     try:
         sync = sync_bot_cfg(state, paths)
         if sync.get("ok"):
             files[BOT_PRESETS[active_preset(state)]["file"]] = "（原地更新，不是整体覆盖）"
     except Exception as exc:  # noqa: BLE001
-        log(state, f"同步模组预设失败：{exc}", "error")
-    return {"files": sorted(files), "botSync": state.get("botSync") or {}}
+        log(state, f"同步插件预设失败：{exc}", "error")
+    return {"files": sorted(files)}
 
 
 # --------------------------------------------------------------------------
@@ -1646,95 +1637,33 @@ def _backup_cfg_once(path: Path) -> None:
         pass
 
 
-# 对局页要展示的 cvar：既包含工作台以前会写的，也包含 CS2BotImprover 自己面板里的
-BOT_READ_CVARS = tuple(dict.fromkeys(MANAGED_CVARS + (
-    "bot_difficulty", "custom_bot_difficulty", "bot_quota_mode",
-    "mp_maxrounds", "mp_timelimit", "mp_roundtime_defuse",
-)))
-
-
-def read_bot_cfg(state: dict, paths: dict, preset: str | None = None,
-                 prefer_mod: bool = False) -> dict:
-    """读预设文件里的实际值。
-
-    默认游戏 cfg 优先（部署后的那份才是运行时真正加载的）；
-    prefer_mod=True 时只看 CS2BotImprover 目录本身，用于对局页的「从模组重新读取」。
-    """
+def read_bot_cfg(state: dict, paths: dict, preset: str | None = None) -> dict:
+    """读当前预设文件里的实际值（游戏里的那份优先）。"""
     mod_path, game_path = bot_cfg_paths(state, paths, preset)
-    order = (mod_path, game_path) if prefer_mod else (game_path, mod_path)
     text = ""
     source = ""
-    for candidate in (*order, (PKG_BOT / "cfg" / BOT_PRESETS[preset or active_preset(state)]["file"])):
+    for candidate in (game_path, mod_path, (PKG_BOT / "cfg" / BOT_PRESETS[preset or active_preset(state)]["file"])):
         if candidate and candidate.exists():
             text = read_text(candidate)
             if text:
                 source = str(candidate)
                 break
     values: dict[str, str] = {}
-    for key in BOT_READ_CVARS:
+    for key in MANAGED_CVARS:
         match = re.search(rf"^[ \t]*{re.escape(key)}[ \t]+(.*)$", text, re.I | re.M)
         if match:
             values[key] = match.group(1).strip()
     return {"values": values, "source": source, "exists": bool(text)}
 
 
-def apply_pkg_preset(state: dict, paths: dict, preset: str) -> list[str]:
-    """把 gamemode cfg 里 exec 的那行预设改成用户选的这套。
-
-    引擎进图时先 exec gamemode_<mode>.cfg，里面再 exec my_bot_*_config.cfg，
-    所以只改预设文件不改这行指针，界面上换预设是不会生效的。
-    模组包与游戏目录两份一起改。
-    """
-    cfg = (GAMEMODES.get(str((state.get("match") or {}).get("gamemode") or "")) or {}).get("cfg")
-    if not cfg or preset not in BOT_PRESETS:
-        return []
-    names = [cfg]
-    if cfg.endswith("_offline"):
-        names.insert(0, cfg[: -len("_offline")])
-    target = BOT_PRESETS[preset]["file"][:-4]
-    pkg_root = Path(bot_improver_dir(state) or PKG_BOT)
-    csgo = paths.get("csgo")
-    ledger = Ledger(csgo) if csgo else None
-    written: list[str] = []
-    for name in names:
-        pkg = pkg_root / "cfg" / f"{name}.cfg"
-        if not pkg.is_file():
-            continue
-        try:
-            text, newline = _read_cfg(pkg)
-        except OSError:
-            continue
-        new = re.sub(r"^([ \t]*exec[ \t]+)my_bot_[A-Za-z0-9_]+(?:\.cfg)?[ \t]*$",
-                     rf"\1{target}", text, flags=re.I | re.M)
-        if new == text:
-            continue
-        try:
-            _backup_cfg_once(pkg)
-            pkg.write_bytes(new.replace("\n", newline).encode("utf-8"))
-            written.append(str(pkg))
-            game = csgo / "cfg" / f"{name}.cfg" if csgo else None
-            if game is not None and game.is_file() and ledger is not None:
-                ledger.put(pkg, game)
-        except OSError as exc:  # noqa: BLE001
-            log(state, f"同步预设指针失败：{exc}", "error")
-    if ledger is not None:
-        ledger.save()
-    return written
-
-
 def sync_bot_cfg(state: dict, paths: dict, preset: str | None = None) -> dict:
-    """把界面设置写回 CS2BotImprover 的预设 cfg，并同步游戏目录那份。
-
-    v2.2.2 起对局页把模组面板的设置能力内嵌进来：改这里等于改模组包本身，
-    其余行（视野、反应、行为树参数）原样保留，只动工作台接管的那几个 cvar。
-    """
+    """把界面设置写回插件 cfg：模组目录 + 游戏 cfg 两份保持一致。"""
     preset = preset or active_preset(state)
     mod_path, game_path = bot_cfg_paths(state, paths, preset)
-    mod_dir = bot_cfg_dir(state)
-    fallback = mod_dir / BOT_PRESETS[preset]["file"] if mod_dir else None
+    fallback = PKG_BOT / "cfg" / BOT_PRESETS[preset]["file"]
     base = ""
     newline = "\n"
-    for candidate in (mod_path, game_path, fallback):
+    for candidate in (game_path, mod_path, fallback):
         if candidate and candidate.exists():
             base, newline = _read_cfg(candidate)
             if base.strip():
@@ -1755,7 +1684,7 @@ def sync_bot_cfg(state: dict, paths: dict, preset: str | None = None) -> dict:
                     _backup_cfg_once(mod_path)
                 mod_path.write_bytes(text.replace("\n", newline).encode("utf-8"))
                 written.append(str(mod_path))
-        except OSError as exc:  # noqa: BLE001
+        except OSError as exc:
             log(state, f"写入模组配置失败：{exc}", "error")
     if game_path and paths.get("csgo"):
         try:
@@ -1767,152 +1696,19 @@ def sync_bot_cfg(state: dict, paths: dict, preset: str | None = None) -> dict:
             ledger.put_text(game_path, text, newline=newline)
             ledger.save()
             written.append(str(game_path))
-
-    written += apply_pkg_preset(state, paths, preset)
     state["botSync"] = {"at": time.strftime("%H:%M:%S"), "preset": preset,
                         "files": written, "newline": "CRLF" if newline == "\r\n" else "LF"}
     return {"ok": True, "preset": preset, "files": written,
             "values": managed_cvars(state)}
 
 
-def _sha256(path: Path) -> str:
-    try:
-        digest = hashlib.sha256()
-        with open(path, "rb") as fh:
-            for chunk in iter(lambda: fh.read(262144), b""):
-                digest.update(chunk)
-        return digest.hexdigest()
-    except OSError:
-        return ""
-
-
-def detect_pkg_difficulty(base: Path | None = None) -> str:
-    """包内 overrides/botprofile.vpk 当前是哪一档（与 High/Medium/Low 比哈希）。"""
-    overrides = Path(base or PKG_BOT) / "overrides"
-    root = overrides / "botprofile.vpk"
-    if not root.is_file():
-        return ""
-    sig = _sha256(root)
-    for key in ("High", "Medium", "Low"):
-        cand = overrides / key / "botprofile.vpk"
-        if cand.is_file() and cand.stat().st_size == root.stat().st_size and _sha256(cand) == sig:
-            return key
-    return "custom"
-
-
-def pkg_preset_for_gamemode(gamemode: str) -> str:
-    """看模组自己的 gamemode cfg 里 exec 的是哪个预设，而不是工作台记的那个。"""
-    cfg = (GAMEMODES.get(gamemode) or {}).get("cfg")
-    if not cfg:
-        return ""
-    path = PKG_BOT / "cfg" / f"{cfg}.cfg"
-    if not path.is_file():
-        return ""
-    match = re.search(r"^[ \t]*exec[ \t]+(my_bot_[a-z]+_config)(?:\.cfg)?", read_text(path), re.I | re.M)
-    if not match:
-        return ""
-    name = match.group(1) + ".cfg"
-    for key, item in BOT_PRESETS.items():
-        if item["file"] == name:
-            return key
-    return ""
-
-
-def pkg_effective_values(gamemode: str, preset: str,
-                         base: Path | None = None) -> tuple[dict, list[str]]:
-    """按游戏里的执行顺序合并读取模组 cfg：先 gamemode，再预设（预设后压生效）。"""
-    root = Path(base or PKG_BOT)
-    files: list[Path] = []
-    buy = root / "cfg" / "bot_buy.cfg"
-    if buy.is_file():
-        files.append(buy)  # 机器人买什么（预设里的 bot_buy 别名指向它）
-    cfg = (GAMEMODES.get(gamemode) or {}).get("cfg")
-    if cfg:
-        # 引擎先加载基础模式 cfg，再执行 _offline 变体；两层的值都要算进去
-        names = [cfg]
-        if cfg.endswith("_offline"):
-            names.insert(0, cfg[: -len("_offline")])
-        for name in names:
-            candidate = root / "cfg" / f"{name}.cfg"
-            if candidate.is_file():
-                files.append(candidate)
-    preset_file = root / "cfg" / (BOT_PRESETS.get(preset) or BOT_PRESETS["normal"])["file"]
-    if preset_file.is_file():
-        files.append(preset_file)
-    values: dict[str, str] = {}
-    for path in files:
-        body = read_text(path)
-        for key in BOT_READ_CVARS:
-            match = re.search(rf"^[ \t]*{re.escape(key)}[ \t]+(.*)$", body, re.I | re.M)
-            if match:
-                values[key] = match.group(1).strip()
-    return values, [str(f) for f in files]
-
-
-def bot_package_info(state: dict, paths: dict) -> dict:
-    """对局页的数据源：现读 CS2BotImprover 目录，同时也是设置写回的目标。"""
-    root = Path(bot_improver_dir(state) or PKG_BOT)
-    if not root.is_dir():
-        return {"exists": False, "readonly": False, "writable": False, "dir": str(root), "values": {}}
-    gamemode = str((state.get("match") or {}).get("gamemode") or "")
-    preset = pkg_preset_for_gamemode(gamemode) or active_preset(state)
-    values, sources = pkg_effective_values(gamemode, preset, root)
-    if not values:
-        data = read_bot_cfg(state, paths, preset, prefer_mod=True)
-        values, sources = data["values"], [data["source"]] if data["source"] else []
-    difficulty = detect_pkg_difficulty(root)
-
-    stamps: list[float] = []
-    for pattern, base in (("*.cfg", root / "cfg"), ("*.vpk", root / "overrides")):
-        if base.is_dir():
-            stamps += [p.stat().st_mtime for p in base.rglob(pattern) if p.is_file()]
-    if (root / "addons").is_dir():
-        stamps += [p.stat().st_mtime for p in (root / "addons").glob("*/config.json") if p.is_file()]
-
-    panel = root / "Panel.exe"
-    plugins_dir = root / "addons" / "counterstrikesharp" / "plugins"
-    cfg_dir = root / "cfg"
-    return {
-        "exists": True,
-        "readonly": False,
-        "writable": True,
-        "dir": str(root),
-        "panel": _file_version(panel) if panel.is_file() else "",
-        "panelTime": time.strftime("%Y-%m-%d", time.localtime(panel.stat().st_mtime)) if panel.is_file() else "",
-        "updated": time.strftime("%Y-%m-%d %H:%M", time.localtime(max(stamps))) if stamps else "",
-        "preset": preset,
-        "presetLabel": (BOT_PRESETS.get(preset) or {}).get("label", ""),
-        "presetFile": (BOT_PRESETS.get(preset) or {}).get("file", ""),
-        "difficulty": difficulty,
-        "difficultyLabel": DIFFICULTY_LABEL.get(difficulty, ""),
-        "values": values,
-        "source": " + ".join(sources),
-        "cfgCount": len(list(cfg_dir.glob("*.cfg"))) if cfg_dir.is_dir() else 0,
-        "pluginCount": len([p for p in plugins_dir.iterdir() if p.is_dir()]) if plugins_dir.is_dir() else 0,
-    }
-
-
-def hydrate_from_bot_cfg(state: dict, paths: dict, prefer_mod: bool = True) -> dict:
-    """把 CS2BotImprover 里的真实值读回 state，页面刷新时显示的就是游戏里生效的。
-
-    每次 /api/state 都会调用：无论设置是在工作台里改的，还是在 Panel.exe 里改的，
-    刷一下「对局」都能看到最新状态。
-    """
-    m = state.setdefault("match", {})
-    preset = pkg_preset_for_gamemode(str(m.get("gamemode") or "")) or active_preset(state)
-    if preset in BOT_PRESETS:
-        m["preset"] = preset
-    difficulty = detect_pkg_difficulty(bot_improver_dir(state) or PKG_BOT)
-    if difficulty and difficulty != "custom":
-        state["difficulty"] = difficulty
-        m["botDifficulty"] = difficulty
-
-    values, _sources = pkg_effective_values(str(m.get("gamemode") or ""), preset,
-                                             bot_improver_dir(state) or PKG_BOT)
-    if not values:
-        values = read_bot_cfg(state, paths, preset, prefer_mod=prefer_mod)["values"]
+def hydrate_from_bot_cfg(state: dict, paths: dict) -> dict:
+    """开机时把插件 cfg 里的真实值读回 state，界面显示的就是游戏里生效的。"""
+    data = read_bot_cfg(state, paths)
+    values = data["values"]
     if not values:
         return state
+    m = state.setdefault("match", {})
     mapping = {
         "mp_roundtime": ("roundTime", float), "mp_roundtime_defuse": ("roundTime", float),
         "mp_freezetime": ("freezeTime", int), "mp_startmoney": ("startMoney", int),
@@ -1927,19 +1723,12 @@ def hydrate_from_bot_cfg(state: dict, paths: dict, prefer_mod: bool = True) -> d
             m[field] = cast(float(raw))
         except (TypeError, ValueError):
             continue
-    if "roundTime" in m:
-        try:
-            m["roundTime"] = round(float(m["roundTime"]), 2)
-        except (TypeError, ValueError):
-            pass
     if "mp_friendlyfire" in values:
         m["friendlyFire"] = values["mp_friendlyfire"].startswith("1")
     if "bot_allow_grenades" in values:
         m["botGrenades"] = values["bot_allow_grenades"].startswith("1")
     if "sv_cheats" in values:
         m["cheats"] = values["sv_cheats"].startswith("1")
-    if values.get("bot_difficulty"):
-        m["botDifficulty"] = values["bot_difficulty"]
     line = values.get("bot_loadout")
     if line is not None:
         for key, item in BOT_LOADOUTS.items():
@@ -2139,11 +1928,11 @@ def ensure_ready(state: dict, paths: dict, repair: bool = True, quiet: bool = Fa
     if fixed:
         ledger.save()
     try:
-        # 自检只保证工作台自己的启动 cfg 存在；模组预设的写回走 /api/botcfg
-        if not (csgo / "cfg" / "wb_match.cfg").exists():
+        sync = sync_bot_cfg(state, paths)
+        if sync.get("ok") and not (csgo / "cfg" / "wb_match.cfg").exists():
             write_cfgs(state, paths)
     except Exception as exc:  # noqa: BLE001
-        missing.append(f"cfg 生成: {exc}")
+        missing.append(f"cfg 同步: {exc}")
     result = {"ok": not missing, "fixed": fixed, "missing": missing,
               "at": time.strftime("%H:%M:%S")}
     state["selfCheck"] = result
@@ -2448,7 +2237,7 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.2.2"
+APP_VERSION = "2.3.2"
 
 # CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
 #   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；
@@ -3042,6 +2831,287 @@ def open_external(url: str) -> str:
     return url
 
 
+# --------------------------------------------------------------------------
+# 一键回退 / 升级：下载 Release 的 exe → 校验 → 替换自身 → 移交重启
+# 说明：Windows 不允许覆盖正在运行的 exe，但允许改名。所以先把当前 exe
+# 让开（改名成 *.old.exe），再把新文件放到正确位置，最后拉起新版本并把
+# 端口交出去；老进程响应完请求就退出。
+# --------------------------------------------------------------------------
+
+UPDATE_DIR = HOME_DIR / "updates"
+_INSTALL_LOCK = threading.Lock()
+_INSTALL: dict = {"state": "idle", "tag": "", "pct": 0, "got": 0, "total": 0,
+                  "msg": "", "error": "", "at": 0.0}
+_UA = f"CS2Workbench/{APP_VERSION}"
+
+
+def _install_set(**kw) -> None:
+    with _INSTALL_LOCK:
+        _INSTALL.update(kw)
+        _INSTALL["at"] = time.time()
+
+
+def install_progress() -> dict:
+    with _INSTALL_LOCK:
+        data = dict(_INSTALL)
+    data["current"] = APP_VERSION
+    data["frozen"] = FROZEN
+    return data
+
+
+def _release_by_tag(tag: str) -> dict:
+    req = urllib.request.Request(
+        f"https://api.github.com/repos/{APP_REPO}/releases/tags/{urllib.parse.quote(tag)}",
+        headers={"User-Agent": _UA, "Accept": "application/vnd.github+json"})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        data = json.loads(resp.read().decode("utf-8", "ignore"))
+    if not isinstance(data, dict) or not data.get("tag_name"):
+        raise RuntimeError(f"仓库里没有 {tag} 这个版本")
+    return data
+
+
+def _pick_exe_asset(rel: dict) -> dict:
+    cands = [a for a in (rel.get("assets") or [])
+             if str(a.get("name") or "").lower().endswith(".exe")
+             and int(a.get("size") or 0) > 5 * 1024 * 1024]
+    if not cands:
+        raise RuntimeError("这个版本没上传 exe，只能去发布页手动下载")
+    cands.sort(key=lambda a: int(a.get("size") or 0), reverse=True)
+    return cands[0]
+
+
+def _download_asset(url: str, dest: Path, expect: int) -> None:
+    """流式下载（支持断点续传与重试），过程中把进度写进 _INSTALL。"""
+    part = dest.with_name(dest.name + ".part")
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    last = ""
+    for attempt in range(1, 5):
+        have = part.stat().st_size if part.exists() else 0
+        if expect and have > expect:
+            have = 0
+            part.unlink(missing_ok=True)
+        headers = {"User-Agent": _UA, "Accept": "application/octet-stream"}
+        if have:
+            headers["Range"] = f"bytes={have}-"
+        try:
+            req = urllib.request.Request(url, headers=headers)
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                if have and getattr(resp, "status", 200) != 206:
+                    have = 0  # 服务器不认 Range，从头来
+                total = int(resp.headers.get("Content-Length") or 0) + have or expect
+                with open(part, "ab" if have else "wb") as fh:
+                    got = have
+                    _install_set(got=got, total=total,
+                                 pct=int(got * 100 / total) if total else 0)
+                    while True:
+                        chunk = resp.read(262144)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
+                        got += len(chunk)
+                        _install_set(got=got,
+                                     pct=int(got * 100 / total) if total else 0)
+            size = part.stat().st_size
+            if expect and size != expect:
+                raise IOError(f"文件大小不对（{size} / {expect} 字节）")
+            os.replace(part, dest)
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = str(exc)
+            if attempt >= 4:
+                break
+            _install_set(msg=f"下载中断，正在重试（{attempt}/4）…")
+            time.sleep(1.5 + attempt)
+    raise RuntimeError(f"下载失败：{last}")
+
+
+def _verify_exe(path: Path, tag: str) -> None:
+    with open(path, "rb") as fh:
+        head = fh.read(2)
+    if head != b"MZ":
+        raise RuntimeError("下载到的不是 Windows 程序（校验失败）")
+    size = path.stat().st_size
+    if size < 5 * 1024 * 1024:
+        raise RuntimeError(f"安装包只有 {size} 字节，明显不完整")
+
+
+def _swap_exe(src: Path, dest: Path, cur: Path) -> Path | None:
+    """把下载好的新 exe 放到 dest；返回被让开的旧文件（运行中的那个）。"""
+    staging = dest.with_name(dest.name + ".staging")
+    shutil.copy2(src, staging)
+    moved: Path | None = None
+    try:
+        if dest == cur:
+            moved = cur.with_name(f"{cur.stem}.old{cur.suffix}")
+            if moved.exists():
+                try:
+                    moved.unlink()
+                except OSError:
+                    moved = cur.with_name(f"{cur.stem}.old{int(time.time())}{cur.suffix}")
+            os.rename(cur, moved)  # 运行中的 exe 允许改名
+            os.replace(staging, dest)
+        else:
+            if dest.exists():
+                dest.unlink()
+            os.replace(staging, dest)
+            # 老版本换个名字留在原地，交给新实例启动后清掉
+            try:
+                moved = cur.with_name(f"{cur.stem}.old{cur.suffix}")
+                if moved.exists():
+                    moved.unlink()
+                os.rename(cur, moved)
+            except OSError:
+                moved = None
+    except Exception:
+        if staging.exists():
+            staging.unlink(missing_ok=True)
+        if moved and moved.exists() and not dest.exists():
+            try:
+                os.rename(moved, cur)  # 换不成就把老的可执行文件放回去
+            except OSError:
+                pass
+        raise
+    return moved
+
+
+def _exe_dest(version: str) -> Path:
+    """新版本的落点：沿用「CS2 Workbench vX.Y.Z.exe」这个命名（放可写目录）。"""
+    return HOME_DIR / f"CS2 Workbench v{version}.exe"
+
+
+def _install_worker(tag: str) -> None:
+    version = tag.lstrip("vV")
+    try:
+        if not FROZEN:
+            raise RuntimeError("源码运行模式不能自动替换，请到 Release 页手动下载 exe")
+        _install_set(state="fetching", tag=tag, pct=0, got=0, total=0,
+                     error="", msg=f"正在读取 {tag} 的发布信息…")
+        rel = _release_by_tag(tag)
+        asset = _pick_exe_asset(rel)
+        name = str(asset.get("name") or f"CS2.Workbench.v{version}.exe")
+        url = str(asset.get("browser_download_url") or "")
+        total = int(asset.get("size") or 0)
+        if not url:
+            raise RuntimeError("这个版本没有可用的下载地址")
+        local = UPDATE_DIR / name
+        _install_set(state="downloading", total=total, msg=f"正在下载 {name}…")
+        _download_asset(url, local, total)
+        _install_set(state="verifying", pct=100, msg="校验安装包…")
+        _verify_exe(local, tag)
+
+        cur = Path(sys.executable).resolve()
+        dest = _exe_dest(version)
+        _install_set(state="switching", msg=f"正在替换为 {tag} 并重启…")
+        moved = _swap_exe(local, dest, cur)
+        if moved:
+            try:
+                moved.unlink()  # 有时能删（换个进程拉起后就没句柄了），删不掉留给新实例
+            except OSError:
+                pass
+
+        args = [str(dest), "--handoff", str(os.getpid())]
+        if os.environ.get("WB_NO_BROWSER") == "1":
+            args.append("--no-browser")
+        subprocess.Popen(args, cwd=str(dest.parent), close_fds=True)
+        _install_set(state="done", msg=f"已切换到 {tag}，正在启动新版本…")
+        time.sleep(2.0)
+        os._exit(0)  # 让出端口，新实例接管
+    except Exception as exc:  # noqa: BLE001
+        _install_set(state="error", error=str(exc), msg="安装失败")
+
+
+def start_install(tag: str) -> dict:
+    tag = str(tag or "").strip()
+    if not re.fullmatch(r"[vV]?\d+(\.\d+){1,3}", tag):
+        raise RuntimeError("版本号格式不对")
+    if not tag.lower().startswith("v"):
+        tag = "v" + tag
+    cur = install_progress()
+    if cur.get("state") in ("fetching", "downloading", "verifying", "switching"):
+        raise RuntimeError("已经有一个版本正在安装，等它跑完")
+    if not FROZEN:
+        raise RuntimeError("源码运行模式不能自动替换自身，请到 Release 页手动下载 exe")
+    _install_set(state="fetching", tag=tag, pct=0, got=0, total=0, error="",
+                 msg=f"准备安装 {tag}…")
+    threading.Thread(target=_install_worker, args=(tag,), name="wb-install", daemon=True).start()
+    return {"started": True, "tag": tag, "current": APP_VERSION}
+
+
+def _wait_pid_exit(pid: int, timeout: float) -> None:
+    """等指定进程退出 —— 老版本让出端口和 exe 句柄后，新版本才能接管。"""
+    if os.name != "nt" or pid <= 0:
+        return
+    try:
+        import ctypes  # noqa: PLC0415
+
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x00100000, False, int(pid))  # SYNCHRONIZE
+        if not handle:
+            time.sleep(1.5)  # 已经退出了
+            return
+        try:
+            kernel32.WaitForSingleObject(handle, int(max(1.0, timeout) * 1000))
+        finally:
+            kernel32.CloseHandle(handle)
+        time.sleep(0.6)
+    except Exception:  # noqa: BLE001
+        time.sleep(2.0)
+
+
+def _purge_older_exes(state: dict) -> list[str]:
+    """同一个目录里堆着好几个旧版 exe 时，最容易点错启动旧版本 —— 顺手清掉。
+
+    只删「名字里带版本号、且低于当前版本」的 exe，当前这个永远不碰。
+    """
+    if not FROZEN:
+        return []
+    cur = Path(sys.executable).resolve()
+    cur_ver = ver_tuple(APP_VERSION)
+    removed: list[str] = []
+    for path in HOME_DIR.glob("CS2 Workbench v*.exe"):
+        if path.resolve() == cur:
+            continue
+        found = re.search(r"v(\d+(?:\.\d+)*)\.exe$", path.name, re.I)
+        if not found:
+            continue
+        if ver_tuple(found.group(1)) >= cur_ver:
+            continue
+        try:
+            path.unlink()
+            removed.append(path.name)
+        except OSError:
+            continue  # 正被别的实例占用，下次再说
+    if removed:
+        log(state, "已清理目录里的旧版 exe：" + "、".join(removed))
+    return removed
+
+
+def _cleanup_old_exes() -> None:
+    """升级后清理残留：*.old.exe 与被替换下来的安装包。"""
+    def run() -> None:
+        pats = [(HOME_DIR, "*.old.exe"), (APP_DIR, "*.old.exe"), (UPDATE_DIR, "*")]
+        for _ in range(10):
+            left = 0
+            for folder, pattern in pats:
+                if not folder.is_dir():
+                    continue
+                for path in folder.glob(pattern):
+                    if path.name.startswith("."):
+                        continue
+                    try:
+                        if path.is_file():
+                            path.unlink()
+                        else:
+                            left += 1
+                    except OSError:
+                        left += 1
+            if left == 0:
+                return
+            time.sleep(2.0)
+
+    threading.Thread(target=run, name="wb-cleanup", daemon=True).start()
+
+
 
 
 # --------------------------------------------------------------------------
@@ -3115,6 +3185,23 @@ def persist_status(force: bool = False) -> dict:
     return data
 
 
+def _refresh_launch_link(state: dict) -> None:
+    """升级 / 回退换了 exe 文件名后，把开机自启的快捷方式指过去。"""
+    if not FROZEN:
+        return
+    cur = str(Path(sys.executable).resolve())
+    prev = str(state.get("launchExe") or "")
+    link = _startup_link()
+    if link.exists() and prev != cur:
+        try:
+            _make_lnk(link, cur, "--no-browser", str(APP_DIR), cur,
+                      "CS2 Workbench（-insecure 人机 + 换肤）")
+            log(state, f"开机自启已指向新版本：{Path(cur).name}")
+        except Exception as exc:  # noqa: BLE001
+            log(state, f"更新开机自启失败（不影响使用）：{exc}", "error")
+    state["launchExe"] = cur
+
+
 def _spawn_independent() -> None:
     """让资源管理器把 exe 拉起来 —— 父进程是 explorer，脱离当前进程树。"""
     LAUNCH_FLAGS.write_text("takeover=1\nnobrowser=1\n", encoding="utf-8")
@@ -3133,6 +3220,7 @@ def persist_action(state: dict, action: str) -> dict:
         target, args = _launch_target()
         _make_lnk(_startup_link(), target, args, str(APP_DIR), target,
                   "CS2 Workbench（-insecure 人机 + 换肤）")
+        state["launchExe"] = target  # 升级换了 exe 名字后据此重建快捷方式
         log(state, "已放入启动文件夹：登录 Windows 后自动在后台启动，不依赖终端或任何宿主程序")
         _spawn_independent()
         log(state, "正在把服务交给独立进程接管（约 2 秒）")
@@ -3279,6 +3367,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({
                 "ok": True,
                 "app": "CS2Workbench",
+                "version": APP_VERSION,
                 "pid": os.getpid(),
                 "port": RUNTIME_PORT,
                 "uptime": int(time.time() - START_TS),
@@ -3293,6 +3382,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             data["ok"] = True
             self.send_json(data)
+            return
+        if route == "/api/update/progress":
+            self.send_json(install_progress())
             return
         self.send_static(WEB_DIR / route.lstrip("/"))
 
@@ -3340,9 +3432,6 @@ class Handler(BaseHTTPRequestHandler):
     def api_state(self) -> dict:
         state = load_state()
         paths = resolve_paths(state)
-        # 每次取状态都从 CS2BotImprover 现读：在工作台或 Panel.exe 里改完，
-        # 刷新页面就能看到最新值（写回走 /api/botcfg）。
-        hydrate_from_bot_cfg(state, paths)
         detected_id = ""
         if not state.get("steamId"):
             detected_id = detect_steam_id(paths["steam"])
@@ -3365,7 +3454,6 @@ class Handler(BaseHTTPRequestHandler):
                 "presets": BOT_PRESETS,
                 "loadouts": BOT_LOADOUTS,
                 "botcfg": read_bot_cfg(state, paths),
-                "botpkg": bot_package_info(state, paths),
                 "botSync": state.get("botSync") or {},
                 "selfCheck": state.get("selfCheck") or {},
                 "pkgBot": str(PKG_BOT),
@@ -3477,38 +3565,30 @@ class Handler(BaseHTTPRequestHandler):
                     state[key] = payload[key]
             write_cfgs(state, paths)
             return {"match": state["match"], "cfg": match_cfg_text(state).splitlines(),
-                    "botcfg": read_bot_cfg(state, paths), "botpkg": bot_package_info(state, paths),
-                    "botSync": state.get("botSync") or {}}
+                    "botcfg": read_bot_cfg(state, paths)}
 
         if route == "/api/botcfg":
-            action = str(payload.get("action") or "write")
-            # read：反过来把模组当前值读进 state（用于「从模组重新读取」）
+            action = str(payload.get("action") or "save")
             if action == "read":
                 hydrate_from_bot_cfg(state, paths)
                 return {"match": state["match"], "aim": state.get("aim"), "nades": state.get("nades"),
-                        "botcfg": read_bot_cfg(state, paths), "botpkg": bot_package_info(state, paths),
-                        "files": []}
-            if action != "write":
-                raise RuntimeError("botcfg 只支持 read / write")
-
-            # write：把对局页的设置直接内嵌写进 CS2BotImprover（预设 cfg + gamemode 指针 + 难度 vpk）
-            match = payload.get("match")
-            if isinstance(match, dict):
-                state["match"].update({k: v for k, v in match.items() if k in DEFAULT_STATE["match"]})
-            if payload.get("aim") in ("head", "mixed", "body"):
-                state["aim"] = payload["aim"]
-            if payload.get("nades") in ("off", "less", "normal", "more", "max"):
-                state["nades"] = payload["nades"]
-            level = payload.get("difficulty")
-            if level in ("Low", "Medium", "High"):
-                set_difficulty(state, paths, level)
+                        "botcfg": read_bot_cfg(state, paths)}
+            if "preset" in payload:
+                preset = str(payload["preset"])
+                if preset not in BOT_PRESETS:
+                    raise RuntimeError(f"未知预设：{preset}")
+                state["match"]["preset"] = preset
+            for key in ("loadout", "botGrenades", "ecoLimit", "c4timer", "botQuota"):
+                if key in payload:
+                    state["match"][key] = payload[key]
+            for key in ("aim", "nades"):
+                if key in payload:
+                    state[key] = payload[key]
+            sync = sync_bot_cfg(state, paths)
             write_cfgs(state, paths)
-            sync = state.get("botSync") or {}
-            log(state, "对局设置已写入 CS2BotImprover 与游戏 cfg"
-                       + (f"（{len(sync.get('files') or [])} 个文件）" if sync.get("files") else ""))
-            return {"match": state["match"], "aim": state.get("aim"), "nades": state.get("nades"),
-                    "botcfg": read_bot_cfg(state, paths), "botpkg": bot_package_info(state, paths),
-                    "botSync": sync, "files": sync.get("files") or []}
+            log(state, f"已同步插件预设：{BOT_PRESETS[active_preset(state)]['label']}")
+            return {**sync, "match": state["match"], "aim": state.get("aim"),
+                    "nades": state.get("nades"), "botcfg": read_bot_cfg(state, paths)}
 
         if route == "/api/invsim":
             state["invsim"].update({k: v for k, v in (payload.get("invsim") or {}).items()
@@ -3548,6 +3628,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == "/api/update/check":
             return app_update_check()
+
+        if route == "/api/update/install":
+            result = start_install(payload.get("tag", ""))
+            log(state, f"开始安装 {result['tag']}（当前 v{APP_VERSION}）→ 下载后自动替换并重启")
+            return result
 
         if route == "/api/open-url":
             return {"url": open_external(payload.get("url", ""))}
@@ -3838,6 +3923,15 @@ def main() -> None:
         except Exception:  # noqa: BLE001
             pass
 
+    if HANDOFF_PID:
+        # 升级 / 回退：老进程正在退出，等它让出端口，不要挂到它身上
+        _wait_pid_exit(HANDOFF_PID, 60)
+        for _ in range(80):
+            if not existing_instance():
+                break
+            time.sleep(0.25)
+        TAKEOVER = True
+
     already = existing_instance()
     if already:
         if TAKEOVER:
@@ -3904,6 +3998,17 @@ def main() -> None:
         save_state(state)
     except Exception:
         pass
+
+    # 升级 / 回退之后：清掉旧 exe 与安装包，快捷方式指到新文件
+    if FROZEN:
+        _cleanup_old_exes()
+        try:
+            state = load_state()
+            _purge_older_exes(state)
+            _refresh_launch_link(state)
+            save_state(state)
+        except Exception:  # noqa: BLE001
+            pass
 
     print("=" * 56)
     print(f"  CS2 训练工作台 v{APP_VERSION} 已启动")

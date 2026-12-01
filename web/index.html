@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CS2 Workbench v2.2.1</title>
+<title>CS2 Workbench v2.3.2</title>
 <link rel="stylesheet" href="/web/theme.css">
 </head>
 <body>
@@ -15,7 +15,7 @@
       <div class="brand-mark">CS2</div>
       <div class="brand-txt">
         <div class="brand-name">Workbench</div>
-        <div class="brand-ver" id="brand-ver">v2.2.1</div>
+        <div class="brand-ver" id="brand-ver">v2.3.2</div>
       </div>
     </div>
 
@@ -96,10 +96,9 @@
         <div class="page-head head-row">
           <div>
             <h1>人机对局</h1>
-            <p>设置直接内嵌到 <b>CS2BotImprover</b>：预设 cfg、gamemode 指针、难度 vpk 一起写回，改完启动即生效</p>
+            <p>模式、难度、预设、机器人买什么、回合规则，改完自动保存；回「概览」点「启动游戏」即生效</p>
           </div>
           <div class="head-side">
-            <button class="btn btn-accent keep-case" id="match-refresh">从模组重新读取</button>
             <button class="btn keep-case" id="open-bot-dir">打开 CS2BotImprover</button>
             <div class="head-path" id="bot-dir-path">—</div>
           </div>
@@ -128,15 +127,16 @@
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>模组包状态</h3><span class="card-no">A</span></div>
+          <div class="card-head"><h3>模式与地图</h3><span class="card-no">A</span></div>
           <div class="card-body">
-            <div class="readout-banner">
-              <b>内嵌设置</b>
-              <span>下面的读数实时取自 CS2BotImprover；本页改动会写回它的 cfg 与难度 vpk，并同步到游戏目录，其余文件不动</span>
+            <div class="field">
+              <label>游戏模式</label>
+              <div class="chip-row" id="gamemode-row"></div>
             </div>
-            <div class="kv-grid" id="botpkg-meta"></div>
-            <div class="readout-grid" id="match-readout"></div>
-            <p class="field-note" id="readout-source">—</p>
+            <div class="field">
+              <label>地图 <span class="hint">启动时直接进这张图</span></label>
+              <div class="map-grid" id="map-grid"></div>
+            </div>
           </div>
         </div>
 
@@ -144,7 +144,7 @@
           <div class="card-head"><h3>机器人</h3><span class="card-no">B</span></div>
           <div class="card-body">
             <div class="field">
-              <label>难度档位 <span class="hint">决定 overrides/botprofile.vpk，直接换模组包里那份</span></label>
+              <label>难度档位 <span class="hint">决定 overrides/botprofile.vpk，免插件模式同样生效</span></label>
               <div class="chip-row" id="diff-row"></div>
               <p class="field-note" id="diff-note"></p>
             </div>
@@ -225,10 +225,10 @@
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>强化人机预设</h3><span class="card-no">D</span></div>
+          <div class="card-head"><h3>强化人机插件同步</h3><span class="card-no">D</span></div>
           <div class="card-body">
             <div class="field">
-              <label>机器人预设 <span class="hint">对应 <code>cfg/my_bot_*_config.cfg</code>，同时改 gamemode 的 exec 指针</span></label>
+              <label>机器人预设 <span class="hint">对应插件里的 <code>cfg/my_bot_*_config.cfg</code></span></label>
               <div class="chip-row" id="preset-row"></div>
               <p class="field-note" id="preset-note"></p>
             </div>
@@ -258,33 +258,22 @@
             </div>
             <p class="field-note sync-path" id="sync-path">—</p>
             <div class="row-actions">
-              <button class="btn btn-accent keep-case" id="botcfg-save">应用设置到模组包</button>
+              <button class="btn btn-accent keep-case" id="botcfg-save">写入插件配置</button>
+              <button class="btn keep-case" id="botcfg-read">从插件读取</button>
               <button class="btn btn-subtle keep-case" id="open-bot-cfg">打开 cfg 目录</button>
             </div>
           </div>
         </div>
 
         <div class="card">
-          <div class="card-head">
-            <h3>模式、地图与启动参数</h3><span class="card-no">E</span>
-            <span class="hint">模式与地图只影响启动命令</span>
-          </div>
+          <div class="card-head"><h3>附加启动参数</h3><span class="card-no">E</span></div>
           <div class="card-body">
             <div class="field">
-              <label>游戏模式</label>
-              <div class="chip-row" id="gamemode-row"></div>
-            </div>
-            <div class="field">
-              <label>地图 <span class="hint">启动时直接进这张图</span></label>
-              <div class="map-grid" id="map-grid"></div>
-            </div>
-            <div class="field">
-              <label>附加启动参数</label>
               <input class="input mono" id="extraargs" placeholder="-disable_workshop_command_filtering …">
-              <p class="field-note">追加到启动命令末尾，留空即可</p>
+              <p class="field-note">会追加到启动命令末尾，留空即可</p>
             </div>
             <div class="row-actions">
-              <button class="btn keep-case" id="match-save">写入全部配置</button>
+              <button class="btn keep-case" id="match-save">写入 cfg 文件</button>
               <button class="btn btn-subtle keep-case" id="match-preview">查看生成的 cfg</button>
             </div>
           </div>
@@ -526,7 +515,7 @@
             <div class="ver-hero">
               <div class="vh-left">
                 <div class="vh-kicker">当前版本</div>
-                <div class="vh-ver mono" id="ver-current">v2.2.1</div>
+                <div class="vh-ver mono" id="ver-current">v2.3.2</div>
                 <div class="vh-rel" id="ver-relation">尚未检查更新</div>
               </div>
               <div class="row-actions">
@@ -538,14 +527,25 @@
               <div class="vn-head" id="ver-notes-head">—</div>
               <pre class="vn-body mono" id="ver-notes-body"></pre>
             </div>
-            <p class="field-note" id="ver-note">更新与回退都从 GitHub Release 下载，下载后替换同名 exe 即可，运行数据（state.json / ledger.json）不用动。</p>
+            <div class="upd-panel is-hidden" id="upd-panel">
+              <div class="upd-head">
+                <b id="upd-title">准备中…</b>
+                <span class="mono" id="upd-pct">0%</span>
+              </div>
+              <div class="upd-track"><i class="upd-fill" id="upd-fill"></i></div>
+              <p class="field-note" id="upd-note">—</p>
+              <div class="row-actions">
+                <button class="btn btn-subtle keep-case" id="upd-close">收起</button>
+              </div>
+            </div>
+            <p class="field-note" id="ver-note">列表里点「升级并安装」或「回退并安装」，工作台会自己下载、替换 exe 再重启，<b>不用手动拷文件</b>；运行数据（state.json / ledger.json）不受影响。</p>
           </div>
         </div>
 
         <div class="card">
           <div class="card-head"><h3>历史版本 / 回退</h3><span class="ph-note mono" id="ver-count">—</span></div>
           <div class="card-body">
-            <p class="field-note">列表来自仓库 Release，点「下载」拿对应版本的 exe；标 CURRENT 的就是你现在这版。</p>
+            <p class="field-note">列表来自仓库 Release。点「升级 / 回退并安装」会直接下载对应版本的 exe、替换当前程序并重启，等于一键换版本；标 CURRENT 的就是你现在这版。</p>
             <div class="ver-list" id="ver-list"></div>
           </div>
         </div>
