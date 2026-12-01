@@ -85,7 +85,9 @@ def main() -> int:
         raise SystemExit(f"找不到 exe：{exe}")
 
     token = git_token()
-    title = args.title or f"{tag} — 适配 CS2 2026-11-30 更新（换肤 / 强化人机恢复）"
+    # 标题默认取 notes 第一行（形如 "## v2.2.1 — ..."），避免写死某一版的文案
+    first_line = next((ln.strip() for ln in notes.splitlines() if ln.strip()), "")
+    title = args.title or first_line.lstrip("# ").strip() or f"CS2 Workbench {tag}"
 
     rel = None
     try:
