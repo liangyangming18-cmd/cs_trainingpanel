@@ -12,6 +12,7 @@ CS2 训练工作台 · 本地服务端
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -114,20 +115,25 @@ def _candidate_bases() -> list[Path]:
     return out
 
 
+def _inv_ver_key(path: Path) -> tuple:
+    """包目录名里的版本号，用于挑最新一份（InventorySimulator-v3.8.3 → (3,8,3)）。"""
+    found = re.search(r"v?(\d+)\.(\d+)\.(\d+)", path.name)
+    return tuple(int(x) for x in found.groups()) if found else (0, 0, 0)
+
+
 def _find_inv_pkg() -> Path | None:
-    """找换肤插件包（目录名/层级都不固定，按结构认）。"""
+    """找换肤插件包（目录名/层级都不固定，按结构认，取版本最高的那份）。"""
     best: Path | None = None
     for base in _candidate_bases():
-        for cand in sorted(base.glob("InventorySimulator*")):
+        for cand in base.glob("InventorySimulator*"):
             if cand.is_dir() and (cand / INV_REL).exists():
-                if "3.5.2" in cand.name:
-                    return cand
-                best = best or cand
+                if best is None or _inv_ver_key(cand) > _inv_ver_key(best):
+                    best = cand
     if best:
         return best
     # 有些包是 plugins/<版本>/addons/... 的嵌套结构
     for base in _candidate_bases():
-        for cand in sorted(base.glob("InventorySimulator*")):
+        for cand in base.glob("InventorySimulator*"):
             if not cand.is_dir():
                 continue
             for dll in cand.rglob("InventorySimulator.dll"):
@@ -135,8 +141,9 @@ def _find_inv_pkg() -> Path | None:
                     continue
                 root = dll.parents[4]
                 if (root / INV_REL).exists():
-                    return root
-    return None
+                    if best is None or _inv_ver_key(root) > _inv_ver_key(best):
+                        best = root
+    return best
 
 
 def _resolve_mods_root() -> Path:
@@ -157,7 +164,7 @@ def _resolve_mods_root() -> Path:
 
 MODS_ROOT = _resolve_mods_root()
 PKG_BOT = MODS_ROOT / "CS2BotImprover"
-PKG_INV = _find_inv_pkg() or (MODS_ROOT / "InventorySimulator-v3.5.2")
+PKG_INV = _find_inv_pkg() or (MODS_ROOT / "InventorySimulator-v3.8.3")
 
 
 def bot_improver_dir(state: dict | None = None) -> Path | None:
@@ -493,6 +500,19 @@ def health(state: dict, paths: dict) -> dict:
     result["cssharpAdapted"] = bool(result["cssharpVersion"]) and \
         ver_tuple(result["cssharpVersion"]) >= ver_tuple(MIN_CSS_VERSION)
     result["botHider"] = (csgo / "addons" / "metamod" / "BotHider.vdf").exists()
+
+    # CS2 更新后最常丢的三样：Metamod 二进制、CSS 主程序、换肤插件
+    result["metamodVersion"] = installed_metamod_version(csgo)
+    result["metamodOk"] = bool(result["metamodVersion"]) and \
+        ver_tuple(result["metamodVersion"]) >= ver_tuple(MIN_MM_VERSION)
+    inv = invsim_state(csgo)
+    result["invsimVersion"] = inv["pkg"]
+    result["invsimSynced"] = inv["synced"]
+    result["runtimeOk"] = bool(
+        (cssharp / "bin" / "win64" / "counterstrikesharp.dll").exists()
+        and (cssharp / "api" / "CounterStrikeSharp.API.dll").exists()
+        and (csgo / "addons" / "metamod" / "bin" / "win64" / "metamod.2.cs2.dll").exists()
+        and inv["present"])
 
     plugins_dir = cssharp / "plugins"
     if plugins_dir.is_dir():
@@ -860,17 +880,42 @@ def install(state: dict, paths: dict) -> dict:
         if src.exists():
             ledger.put(src, csgo / "backup" / name / "gameinfo.gi")
 
+    # 装完保证挂载点齐全：游戏更新会把这两行冲掉，漏了等于白装
+    added = ensure_gameinfo_mounts(csgo, ledger)
+    if added:
+        log(state, "已补回 gameinfo 挂载点：" + "、".join(added))
+
     ledger.save()
     log(state, f"部署完成，写入 {copied} 个文件")
     sanitize_invsim(csgo, state)
     return {"copied": copied, "ledger": ledger_summary(csgo)}
 
 
-def repair_plugins(state: dict, paths: dict) -> dict:
-    """把已装的 CounterStrikeSharp 核心升级到包内的适配版，并禁用会崩的 BotHider。
+def _sync_tree(ledger: Ledger, src: Path, dst: Path) -> int:
+    """把 src 里缺失或大小不同的文件补进 dst（大小相同就认为已就绪，省得反复备份）。"""
+    count = 0
+    for item in src.rglob("*"):
+        if not item.is_file():
+            continue
+        target = dst / item.relative_to(src)
+        try:
+            if target.exists() and target.stat().st_size == item.stat().st_size:
+                continue
+        except OSError:
+            pass
+        ledger.put(item, target)
+        count += 1
+    return count
 
-    只替换核心（bin/api/shared/lang/source/gamedata.json），不动 plugins 与 dotnet，
-    因此换肤/强化插件和用户配置都不会丢。
+
+def repair_plugins(state: dict, paths: dict) -> dict:
+    """CS2 更新后一键复原运行时：CSS 核心 + Metamod + 换肤插件 + gameinfo 挂载点。
+
+    CS2 大版本更新会干三件坏事，缺一件插件就整片失效：
+      1. 把 gameinfo.gi 换回官方版 —— Metamod 不再被加载；
+      2. 清掉 addons 下的二进制 —— CounterStrikeSharp 只剩空壳；
+      3. 让旧版 Metamod 钩不住新 server.dll。
+    这里按顺序全部补回去，但不动 counterstrikesharp/configs 与用户库存配置。
     """
     csgo: Path | None = paths.get("csgo")
     if not csgo or not csgo.is_dir():
@@ -878,31 +923,67 @@ def repair_plugins(state: dict, paths: dict) -> dict:
     src = PKG_BOT / "addons" / "counterstrikesharp"
     if not src.is_dir():
         raise RuntimeError(f"模组包不完整：{src}")
+
     dst = csgo / "addons" / "counterstrikesharp"
     ledger = Ledger(csgo)
     copied = 0
-    for sub in ("bin", "api", "shared", "lang", "source"):
+    steps: list[str] = []
+
+    # 1) CounterStrikeSharp 核心：dotnet 运行时也补，缺了 API 一样加载不了
+    for sub in ("bin", "api", "shared", "lang", "source", "dotnet"):
         s = src / sub
         if not s.is_dir():
             continue
-        for item in s.rglob("*"):
-            if item.is_file():
-                ledger.put(item, dst / item.relative_to(src))
-                copied += 1
-    gd = src / "gamedata" / "gamedata.json"
-    if gd.exists():
-        ledger.put(gd, dst / "gamedata" / "gamedata.json")
+        count = _sync_tree(ledger, s, dst / sub)
+        copied += count
+        if count:
+            steps.append(f"CSS {sub} {count}")
+    gamedata = src / "gamedata" / "gamedata.json"
+    if gamedata.exists():
+        ledger.put(gamedata, dst / "gamedata" / "gamedata.json")
         copied += 1
 
-    meta = csgo / "addons" / "metamod"
-    meta.mkdir(parents=True, exist_ok=True)
-    for name in ("counterstrikesharp.vdf", "BotController.vdf", "BotVision.vdf"):
+    # 2) Metamod 二进制（旧 build 钩不住 1.42.0.1 的 server.dll）
+    meta_root = csgo / "addons" / "metamod"
+    meta_root.mkdir(parents=True, exist_ok=True)
+    meta_bin = PKG_BOT / "addons" / "metamod" / "bin" / "win64"
+    if meta_bin.is_dir():
+        count = _sync_tree(ledger, meta_bin, meta_root / "bin" / "win64")
+        copied += count
+        if count:
+            steps.append(f"Metamod {package_metamod_version() or ''}".strip())
+
+    # 3) 插件加载用的 vdf
+    for name in ("metamod.vdf", "metamod_x64.vdf"):
+        s = PKG_BOT / "addons" / name
+        if s.exists():
+            ledger.put(s, csgo / "addons" / name)
+            copied += 1
+    for name in ("counterstrikesharp.vdf", "BotController.vdf", "BotVision.vdf", "RayTrace.vdf"):
         s = PKG_BOT / "addons" / "metamod" / name
-        if s.exists() and not (meta / name).exists():
-            ledger.put(s, meta / name)
+        if s.exists() and not (meta_root / name).exists():
+            ledger.put(s, meta_root / name)
             copied += 1
 
-    hider = meta / "BotHider.vdf"
+    # 4) gameinfo 挂载点：游戏更新最容易丢的就是这两行
+    added = ensure_gameinfo_mounts(csgo, ledger)
+    if added:
+        steps.append("gameinfo " + "+".join(item.rsplit("/", 1)[-1] for item in added))
+
+    # 5) 换肤插件本体与签名库
+    inv_plugin = PKG_INV / "addons" / "counterstrikesharp" / "plugins" / "InventorySimulator"
+    if inv_plugin.is_dir():
+        count = _sync_tree(ledger, inv_plugin, dst / "plugins" / "InventorySimulator")
+        copied += count
+        if count:
+            steps.append(f"换肤 {invsim_version(PKG_INV) or ''}".strip())
+    inv_gamedata = PKG_INV / "addons" / "counterstrikesharp" / "gamedata" / "inventory-simulator.json"
+    if inv_gamedata.exists():
+        ledger.put(inv_gamedata, dst / "gamedata" / "inventory-simulator.json")
+        copied += 1
+
+    # 6) BotHider 与 1.42 冲突，保持禁用
+    hider = meta_root / "BotHider.vdf"
     if hider.exists():
         try:
             hider.rename(hider.with_name("BotHider.vdf.disabled"))
@@ -917,10 +998,37 @@ def repair_plugins(state: dict, paths: dict) -> dict:
             pass
 
     ledger.save()
+
+    # 挂载点补回去以后，运行模式要和 gameinfo 实际内容对得上，
+    # 否则界面写着「在线原版」却挂着 Metamod，启动参数会不对。
+    mounts_now = gameinfo_mounts(csgo)
+    derived = ("offline" if mounts_now["metamod"] and mounts_now["botprofile"]
+               else "boost" if mounts_now["botprofile"]
+               else "skin" if mounts_now["metamod"]
+               else "online")
+    if state.get("mode") != derived:
+        state["mode"] = derived
+        try:
+            save_state(state)
+        except Exception:  # noqa: BLE001
+            pass
+
     version = installed_cssharp_version(csgo)
-    log(state, f"插件兼容修复完成：CounterStrikeSharp {version}，写入 {copied} 个文件")
-    return {"copied": copied, "cssharp": version,
-            "adapted": ver_tuple(version) >= ver_tuple(MIN_CSS_VERSION)}
+    metamod = installed_metamod_version(csgo)
+    inv = invsim_state(csgo)
+    log(state, f"插件兼容修复完成：CSS {version} / Metamod {metamod} / 换肤 {inv['pkg']}，"
+               f"写入 {copied} 个文件")
+    return {
+        "copied": copied,
+        "cssharp": version,
+        "metamod": metamod,
+        "invsim": inv["pkg"],
+        "invsimSynced": inv["synced"],
+        "steps": steps,
+        "adapted": ver_tuple(version) >= ver_tuple(MIN_CSS_VERSION),
+        "metamodOk": ver_tuple(metamod) >= ver_tuple(MIN_MM_VERSION),
+        "gameinfo": gameinfo_mounts(csgo),
+    }
 
 
 def uninstall(state: dict, paths: dict) -> dict:
@@ -2119,11 +2227,13 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.0.1"
+APP_VERSION = "2.1.1"
 
-# CS2 1.42.0.1（2026-11-23）之后，只有 CSSharp 1.0.381+ 能稳定加载插件；
-# 低版本会在进图后 15-25 秒崩在 tier0.dll+0xbc62c。
+# CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
+#   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；
+#   · Metamod 要 2.0.0.1494+，旧 build 钩不住新版 server.dll / engine2.dll。
 MIN_CSS_VERSION = "1.0.381"
+MIN_MM_VERSION = "2.0.0.1494"
 
 
 def ver_tuple(text: str) -> tuple:
@@ -2225,6 +2335,93 @@ def _file_version(path: Path) -> str:
         return ""
 
 
+def installed_metamod_version(csgo: Path | None) -> str:
+    if not csgo:
+        return ""
+    return _file_version(csgo / "addons" / "metamod" / "bin" / "win64" / "metamod.2.cs2.dll")
+
+
+def package_metamod_version() -> str:
+    return _file_version(PKG_BOT / "addons" / "metamod" / "bin" / "win64" / "metamod.2.cs2.dll")
+
+
+def invsim_version(root: Path | None) -> str:
+    """从包目录名 InventorySimulator-v3.8.3 里取版本号。"""
+    if not root:
+        return ""
+    found = re.search(r"v?(\d+\.\d+\.\d+)", root.name)
+    return found.group(1) if found else ""
+
+
+def _sha256(path: Path) -> str:
+    try:
+        digest = hashlib.sha256()
+        with open(path, "rb") as handle:
+            for chunk in iter(lambda: handle.read(1 << 20), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+    except OSError:
+        return ""
+
+
+def invsim_state(csgo: Path | None) -> dict:
+    """换肤插件是否与包内版本一致：按 DLL 哈希判断，比版本号可靠。"""
+    rel = Path("addons") / "counterstrikesharp" / "plugins" / "InventorySimulator" / "InventorySimulator.dll"
+    pkg_dll = PKG_INV / rel
+    dst_dll = (csgo / rel) if csgo else None
+    pkg_hash = _sha256(pkg_dll) if pkg_dll.exists() else ""
+    dst_hash = _sha256(dst_dll) if dst_dll and dst_dll.exists() else ""
+    return {
+        "pkg": invsim_version(PKG_INV),
+        "installedHash": dst_hash,
+        "present": bool(dst_hash),
+        "synced": bool(pkg_hash) and pkg_hash == dst_hash,
+        "pkgPresent": bool(pkg_hash),
+    }
+
+
+def gameinfo_mounts(csgo: Path | None) -> dict:
+    text = read_text(csgo / "gameinfo.gi") if csgo else ""
+    return {
+        "exists": bool(text),
+        "metamod": "csgo/addons/metamod" in text,
+        "botprofile": "csgo/overrides/botprofile.vpk" in text,
+    }
+
+
+def ensure_gameinfo_mounts(csgo: Path, ledger: "Ledger | None" = None,
+                           with_botprofile: bool = True) -> list[str]:
+    """CS2 每次大更新都会把 gameinfo.gi 换回官方版，这里把挂载点补回去。
+
+    返回补上的条目。没有挂载点 = Metamod 根本不加载 = 换肤和插件强化全部失效。
+    """
+    path = csgo / "gameinfo.gi"
+    if not path.exists():
+        return []
+    text = path.read_text(encoding="utf-8", errors="ignore")
+    wanted = ["csgo/addons/metamod"]
+    if with_botprofile:
+        wanted.insert(0, "csgo/overrides/botprofile.vpk")
+    missing = [item for item in wanted if item not in text]
+    if not missing:
+        return []
+
+    lines = text.splitlines()
+    anchor = next((i for i, line in enumerate(lines)
+                   if line.strip().startswith("Game") and "core" in line), None)
+    if anchor is None:
+        return []
+    for item in missing:
+        lines.insert(anchor + 1, f"\t\t\tGame\t{item}")
+        anchor += 1
+    new_text = "\n".join(lines) + "\n"
+    if ledger is not None:
+        ledger.put_text(path, new_text)
+    else:
+        path.write_text(new_text, encoding="utf-8")
+    return missing
+
+
 def mod_build() -> dict:
     newest = 0.0
     try:
@@ -2245,28 +2442,77 @@ def mod_build() -> dict:
 
 
 def compat_report(state: dict, paths: dict) -> dict:
-    """游戏版本 / 模组构建时间 / 已装插件版本，三合一的兼容性结论。"""
+    """游戏版本 / 模组构建时间 / 插件运行时，三合一的兼容性结论。"""
     game = game_build(paths)
     mod = mod_build()
     guard = state.get("guard") or {}
     csgo = paths.get("csgo")
     installed = installed_cssharp_version(csgo) if csgo else ""
+    metamod = installed_metamod_version(csgo)
     pkg_css = package_cssharp_version()
+    pkg_metamod = package_metamod_version()
+    inv = invsim_state(csgo)
+    mounts = gameinfo_mounts(csgo)
     adapted = bool(installed) and ver_tuple(installed) >= ver_tuple(MIN_CSS_VERSION)
+    mm_ok = bool(metamod) and ver_tuple(metamod) >= ver_tuple(MIN_MM_VERSION)
     broken = bool(guard.get("broken"))
     stale = bool(game.get("date") and mod.get("date") and game["date"] > mod["date"])
     hider = bool(csgo and (csgo / "addons" / "metamod" / "BotHider.vdf").exists())
 
-    if adapted:
+    # 运行时完整性：游戏更新会把 addons 里的 dll 清掉，只留空目录
+    core = csgo / "addons" / "counterstrikesharp" if csgo else None
+    runtime = {
+        "cssExe": bool(core and (core / "bin" / "win64" / "counterstrikesharp.dll").exists()),
+        "cssApi": bool(core and (core / "api" / "CounterStrikeSharp.API.dll").exists()),
+        "metamodBin": bool(csgo and (csgo / "addons" / "metamod" / "bin" / "win64" / "metamod.2.cs2.dll").exists()),
+        "invsim": inv["present"],
+    }
+    runtime_ok = all(runtime.values())
+    missing_parts = [label for label, ok in (
+        ("CounterStrikeSharp 主程序", runtime["cssExe"]),
+        ("CounterStrikeSharp API", runtime["cssApi"]),
+        ("Metamod 二进制", runtime["metamodBin"]),
+        ("换肤插件", runtime["invsim"]),
+    ) if not ok]
+
+    if not csgo:
+        status = "missing"
+        title = "没找到 CS2 安装目录"
+        detail = "先在「部署」页指定 CS2 的 game/csgo 路径。"
+    elif not installed:
+        status = "none"
+        title = "插件运行时还没安装"
+        detail = "点「恢复完整模组」部署一次，换肤与插件级强化就会就位。"
+    elif not runtime_ok:
+        status = "broken"
+        title = "插件运行时不完整"
+        detail = (f"CS2 {game.get('label') or '当前版本'} 更新时清掉了部分文件："
+                  f"{('、'.join(missing_parts))}。点「更新换肤与插件」一键补齐。")
+    elif not mounts["metamod"]:
+        status = "broken"
+        title = "Metamod 挂载点被游戏更新冲掉了"
+        detail = ("gameinfo.gi 里已经没有 csgo/addons/metamod，Metamod 根本不会加载，"
+                  "换肤和插件级强化全部失效。点「更新换肤与插件」补回挂载点。")
+    elif adapted and not mm_ok:
+        status = "stale"
+        title = f"Metamod 需要升到 {MIN_MM_VERSION}"
+        detail = (f"当前 Metamod {metamod or '未知'} 钩不住 CS2 {game.get('version') or ''} 的 server.dll，"
+                  f"进图可能闪退或插件不生效。点「更新换肤与插件」升级到 {pkg_metamod or MIN_MM_VERSION}。")
+    elif adapted and inv["pkgPresent"] and not inv["synced"]:
+        status = "warn"
+        title = f"换肤插件可以升到 {inv['pkg'] or '新版'}"
+        detail = ("CounterStrikeSharp 已适配，但 InventorySimulator 还是旧版本，"
+                  "部分新皮肤/贴纸可能不生效。点「更新换肤与插件」升级。")
+    elif adapted:
         status = "ok"
         title = f"已适配 CS2 {game.get('version') or '当前版本'}"
-        detail = (f"CounterStrikeSharp {installed} 已适配新版 CS2，"
-                  "换肤（InventorySimulator）与强化 AI 插件都能正常加载。")
+        detail = (f"CounterStrikeSharp {installed} + Metamod {metamod} + "
+                  f"换肤 {inv['pkg'] or '?'} 均已就位，换肤与强化 AI 插件都能正常加载。")
         if hider:
             status = "warn"
             title = "已适配，但残留 BotHider"
             detail = ("BotHider 原生插件未适配 CS2 1.42，会导致进图后崩溃。"
-                      "点「修复插件兼容」或重新安装模组即可自动禁用。")
+                      "点「更新换肤与插件」或重新安装模组即可自动禁用。")
     elif broken:
         status = "broken"
         title = "模组与当前 CS2 版本不兼容"
@@ -2291,6 +2537,14 @@ def compat_report(state: dict, paths: dict) -> dict:
         "pkgCss": pkg_css,
         "minCss": MIN_CSS_VERSION,
         "adapted": adapted,
+        "metamod": metamod,
+        "pkgMetamod": pkg_metamod,
+        "minMetamod": MIN_MM_VERSION,
+        "metamodOk": mm_ok,
+        "invsim": inv,
+        "mounts": mounts,
+        "runtime": runtime,
+        "runtimeOk": runtime_ok,
         "botHider": hider,
         "suspended": bool(guard.get("suspended")),
         "brokenAt": guard.get("at", ""),

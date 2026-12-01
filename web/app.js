@@ -230,7 +230,7 @@ function renderRail() {
   $("#rail-path").textContent = PATHS.csgo || "未定位安装目录";
   $("#top-mode").textContent = (META.modes[S.mode] || {}).label || S.mode;
   $("#top-diff").textContent = (META.difficulty[S.difficulty] || S.difficulty) + " 难度";
-  const ver = META.app ? "v" + META.app : "v2.0.1";
+  const ver = META.app ? "v" + META.app : "v2.1.1";
   const bv = $("#brand-ver");
   if (bv) bv.textContent = ver;
   document.title = `CS2 Workbench ${ver}`;
@@ -304,13 +304,17 @@ function renderOverview() {
   const mounted = ["offline", "skin", "boost"].includes(HEALTH.gameinfo);
   const checks = [
     ["CS2 目录已定位", HEALTH.found, PATHS.cs2Root || "—"],
-    ["Metamod 已安装", HEALTH.metamod, "addons/metamod"],
+    ["Metamod 已安装", HEALTH.metamod && HEALTH.metamodOk !== false,
+      HEALTH.metamodVersion
+        ? `${HEALTH.metamodVersion}${HEALTH.metamodOk === false ? `（需 ${((META.compat || {}).minMetamod) || "2.0.0.1494"}+）` : ""}`
+        : "addons/metamod"],
     ["CounterStrikeSharp 适配版", !!HEALTH.cssharpAdapted,
       HEALTH.cssharpVersion ? `已装 ${HEALTH.cssharpVersion}（需 ${((META.compat || {}).minCss) || "1.0.381"}+）` : "未安装"],
     ["gameinfo 已挂载", mounted,
       HEALTH.gameinfo === "boost" ? "免插件模式：只挂 overrides" : "csgo/gameinfo.gi"],
     ["强化 AI 插件在位", HEALTH.plugins.filter((p) => p !== "InventorySimulator").length >= 8, `${HEALTH.plugins.length} 个插件`],
-    ["InventorySimulator 已安装", HEALTH.invsim, "plugins/InventorySimulator"],
+    ["InventorySimulator 已安装", HEALTH.invsim,
+      HEALTH.invsimVersion ? `v${HEALTH.invsimVersion}${HEALTH.invsimSynced ? "" : "（待更新）"}` : "plugins/InventorySimulator"],
     [(S.skinSource || "site") === "site" ? "官网库存已同步" : "本地库存已保存",
       (S.skinSource || "site") === "site" ? !!(S.siteCache && S.siteCache.at) : HEALTH.inventories,
       (S.skinSource || "site") === "site" ? "inventory.cstrike.app" : "本地接口 /api/equipped/v5"],
@@ -388,8 +392,8 @@ function renderCompat() {
   const c = (META && META.compat) || null;
   const panel = $("#compat-panel");
   if (!panel || !c) return;
-  const bad = c.status === "broken";
-  const warn = c.status === "stale";
+  const bad = c.status === "broken" || c.status === "missing";
+  const warn = c.status === "stale" || c.status === "warn" || c.status === "none";
   const boostOn = S.mode === "boost";
   panel.classList.toggle("is-bad", bad && !boostOn);
   panel.classList.toggle("is-warn", warn && !bad);
@@ -429,9 +433,23 @@ function renderCompat() {
 
   const fixBtn = $("#compat-fix");
   if (fixBtn) {
-    fixBtn.disabled = adapted && !HEALTH.botHider;
-    fixBtn.textContent = adapted && !HEALTH.botHider ? "插件已是适配版" : "更新换肤与插件";
-    fixBtn.title = adapted && !HEALTH.botHider ? `当前 CounterStrikeSharp ${cssVer}` : "";
+    // 需要修的四种情况：CSS 不适配 / 运行时缺文件 / gameinfo 挂载点丢了 /
+    // Metamod 偏旧 / 换肤插件是旧版 / 还残留 BotHider
+    const needFix = !adapted
+      || !!HEALTH.botHider
+      || c.runtimeOk === false
+      || (c.mounts && c.mounts.metamod === false)
+      || c.metamodOk === false
+      || !!(c.invsim && c.invsim.pkgPresent && !c.invsim.synced);
+    fixBtn.disabled = !needFix;
+    fixBtn.textContent = needFix ? "更新换肤与插件" : "插件已是适配版";
+    fixBtn.title = needFix
+      ? [c.runtimeOk === false ? "运行时文件缺失" : "",
+         c.mounts && c.mounts.metamod === false ? "Metamod 未挂载" : "",
+         c.metamodOk === false ? `Metamod 需 ${c.minMetamod}+` : "",
+         c.invsim && c.invsim.pkgPresent && !c.invsim.synced ? `换肤可升到 ${c.invsim.pkg}` : ""]
+          .filter(Boolean).join(" · ") || "需要更新到当前 CS2 适配版"
+      : `CounterStrikeSharp ${cssVer} / Metamod ${c.metamod || "?"}`;
   }
 
   const boostBtn = $("#compat-boost");
@@ -466,9 +484,10 @@ function renderCompat() {
   const bits = [
     `游戏 ${g.version || "?"}${g.date ? `（${g.date}）` : ""}`,
     `CSSharp 已装 ${cssVer || "未知"}${adapted ? "（适配）" : `（需 ${c.minCss || "1.0.381"}+）`}`,
-    `Metamod ${m.metamod || "?"}`,
-    boostOn ? "运行时：免插件强化" : c.suspended ? "模组已挂起" : "模组已挂载",
-    `工作台 v${c.app || META.app || "2.0.1"}`,
+    `Metamod ${c.metamod || m.metamod || "?"}${c.metamodOk === false ? `（需 ${c.minMetamod || "2.0.0.1494"}+）` : ""}`,
+    `换肤 ${(c.invsim && c.invsim.pkg) || "?"}${c.invsim && c.invsim.pkgPresent && !c.invsim.synced ? "（待更新）" : ""}`,
+    boostOn ? "运行时：免插件强化" : c.suspended ? "模组已挂起" : c.mounts && c.mounts.metamod === false ? "Metamod 未挂载" : "模组已挂载",
+    `工作台 v${c.app || META.app || "2.1.1"}`,
   ].filter(Boolean);
   $("#compat-ver").textContent = bits.join(" · ");
 }
@@ -911,7 +930,7 @@ function fmtSize(bytes) {
 }
 
 function renderSettings() {
-  const cur = (META && META.app) || "2.0.1";
+  const cur = (META && META.app) || "2.1.1";
   const curEl = $("#ver-current");
   if (curEl) curEl.textContent = "v" + cur;
 
@@ -1028,7 +1047,7 @@ function renderActionbar() {
   const modeLabel = (META.modes[S.mode] || {}).label || S.mode;
   $("#ab-mode").textContent = modeLabel;
   const m = S.match;
-  const ver = META.app ? "v" + META.app : "v2.0.1";
+  const ver = META.app ? "v" + META.app : "v2.1.1";
   $("#ab-meta").textContent =
     `${m.map} · ${(META.gamemodes[m.gamemode] || {}).label || m.gamemode} · ${META.difficulty[S.difficulty] || S.difficulty} · -insecure · ${ver}`;
   renderHero();
@@ -1337,10 +1356,14 @@ function bind() {
     if (btn) btn.disabled = false;
     if (!data) return;
     const r = data.result || {};
-    const check = r.selfCheck || {};
-    toast(r.adapted
-      ? `插件已更新到 CounterStrikeSharp ${r.cssharp}，重启游戏即可换肤与强化`
-      : `插件已写入（${r.cssharp || "未知"}），但自检仍有问题，看日志`, !r.adapted || !check.ok);
+    const parts = [];
+    if (r.cssharp) parts.push(`CSS ${r.cssharp}`);
+    if (r.metamod) parts.push(`Metamod ${r.metamod}`);
+    if (r.invsim) parts.push(`换肤 ${r.invsim}`);
+    const allOk = !!r.adapted && r.metamodOk !== false;
+    toast(allOk
+      ? `已更新到 ${parts.join(" / ")}，重启游戏即可换肤与强化`
+      : `已写入 ${parts.join(" / ") || "插件文件"}，自检仍有问题，看日志`, !allOk);
     await boot();
   }
   $("#compat-fix").addEventListener("click", repairPlugins);

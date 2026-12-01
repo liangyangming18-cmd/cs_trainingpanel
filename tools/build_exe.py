@@ -39,7 +39,20 @@ APP_NAME = f"CS2 Workbench v{app_version()}"
 
 # 打进包里的模组（不含 Panel.exe、旧面板备份）
 BOT = MODS_PARENT / "CS2BotImprover"
-INV = MODS_PARENT / "InventorySimulator-v3.5.2"
+
+
+def _pick_inv() -> Path:
+    """换肤插件包按版本号取最高的一份（InventorySimulator-v3.8.3 …）。"""
+    def key(p: Path) -> tuple:
+        found = re.search(r"v?(\d+)\.(\d+)\.(\d+)", p.name)
+        return tuple(int(x) for x in found.groups()) if found else (0, 0, 0)
+
+    cands = [p for p in MODS_PARENT.glob("InventorySimulator*")
+             if p.is_dir() and (p / "addons").is_dir()]
+    return max(cands, key=key) if cands else MODS_PARENT / "InventorySimulator-v3.8.3"
+
+
+INV = _pick_inv()
 
 ICON_SIZE = 256
 

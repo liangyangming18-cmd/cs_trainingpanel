@@ -1,48 +1,59 @@
 CS2 WORKBENCH
-版本: v2.0.1
-程序名: CS2 Workbench v2.0.1.exe
-构建: 2026-11-29（CS2 1.42.0.1 / build 26879581）
+版本: v2.1.1
+程序名: CS2 Workbench v2.1.1.exe
+构建: 2026-12-01（适配 CS2 1.42.0.1 / build 27045800）
 
-本次是界面层的大改：从「起服务 + 调系统浏览器」变成「起服务 + 自带窗口」。
-原理没变——还是本机 127.0.0.1 上的同一个 HTTP 服务、同一套 web/ 前端，
-只是把「打开 Edge」这一步换成了程序自己的窗口。
+本次跟进 CS2 2026-11-30 那版更新：换肤与强化人机在更新后集体失效，
+原因是游戏更新动了三处（不是插件本身坏了）。
 
-1) 独立窗口，不再借助 Edge / 默认浏览器
-   - 用 pywebview + Edge WebView2 内核开一个原生窗口（标题 CS2 Workbench v2.0.1，
-     1480×940，最小 1080×680），任务栏里是自己的工作台图标，不是浏览器标签页
-   - 没有地址栏、标签页、前进后退，就是纯粹的桌面应用观感
-   - 窗口关闭 = 程序退出：点右上角 ✕ 或在页面点「退出」，服务一起停，不留后台空壳
-   - 服务仍在 127.0.0.1:8787 上跑（端口策略、单实例锁、巡检、模组部署全部不变），
-     所以「关闭窗口后重开」依然能接上原状态
+1) 这版更新到底弄坏了什么
+   - gameinfo.gi 被换回官方版 → csgo/addons/metamod 的挂载行没了，
+     Metamod 根本不会被加载，所有插件（换肤 / 强化人机）都不生效
+   - addons/counterstrikesharp 下的二进制被清空 → 只剩空目录，
+     plugins 和 configs 还在，但 CounterStrikeSharp 主程序与 API 没了
+   - 旧版 Metamod 钩不住新版 server.dll / engine2.dll
 
-2) 兼容与兜底
-   - WebView2 运行时：Windows 11 自带；万一机器上没有 / 窗口起不来，
-     自动退回系统浏览器，功能一样能用（不会因为窗口失败而打不开）
-   - 新增 --no-browser：只跑服务不开界面（计划任务、接管模式用的就是它）
-   - 新增 --no-window：开界面但走系统浏览器（排查窗口问题时用）
-   - 设置页里的「下载 / 发布页」仍然调系统浏览器，下载文件走浏览器更稳
+2) 组件全部升到适配版
+   - Metamod: 2.0.0-dev+1490 → 2.0.0.1494（对应本次游戏更新）
+   - CounterStrikeSharp: 1.0.381（补回 bin / api / shared / dotnet / lang / source 全套运行时）
+   - InventorySimulator: 3.5.2 → 3.8.3（换肤插件本体 + 签名库）
+   - 强化人机插件组（BotController / BotVision / BotAimImprover / BotBuy / BotState /
+     BotRandomizer / NadeSystem / RoundDamageRecap）保持就位，BotHider 继续禁用
 
-3) 其它
-   - exe 体积 76.1 MB → 80.4 MB（多了 WebView2 的 .NET 桥接与运行时 dll）
-   - 版本号全链路 2.0.1（server.py / index.html / app.js / theme.css / README）
-   - 打包脚本补 --collect-all webview / clr_loader / pythonnet，否则 exe 里窗口起不来
+3) 「更新换肤与插件」升级成整套复原
+   原来是只替换 CSS 核心，现在按顺序补五样：
+   CSS 核心（含 dotnet 运行时）→ Metamod 二进制 → 插件挂载 vdf →
+   gameinfo.gi 挂载点 → 换肤插件本体与签名库
+   补的时候按「大小相同就跳过」，不重复备份、不反复写盘；
+   counterstrikesharp/configs 与库存配置一律不动
+
+4) 兼容性体检更细
+   以前只比 CounterStrikeSharp 版本号，现在单独识别四种故障：
+   - 运行时文件缺失（哪个文件缺，直接点名）
+   - gameinfo.gi 挂载点丢失（Metamod 未挂载）
+   - Metamod 版本低于 2.0.0.1494
+   - 换肤插件与包内版本不一致（按 DLL 哈希比，不看目录名）
+   概览自检与设置页兼容卡片都会显示 游戏 / CSSharp / Metamod / 换肤 四项版本
+
+5) 部署也顺手补齐
+   「恢复完整模组」装完会自动检查挂载点，缺了就补，不再需要手动改 gameinfo.gi
 
 实测（单文件 exe）
-  - 双击 → 约 15 秒出现自带窗口，界面完整渲染，无白闪、无浏览器进程
-  - /api/state: app=2.0.1, frozen=True
-  - 点「退出」→ 窗口关闭、8787 释放、进程退出（exit 0）
-  - 点窗口 ✕ → 同上
+  - 游戏版本 1.42.0.1（build 27045800）
+  - 修复后：CSS 1.0.381 / Metamod 2.0.0-dev+1494 / 换肤 3.8.3 全部就位
+  - 兼容卡片显示已适配当前 CS2，换肤与强化人机可正常加载
 
 仓库
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.0.1   源码即该 tag 下的提交
+  tag: v2.1.1   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.0.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+  CS2 Workbench v2.1.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
   server.py / web/ / tools/  源码
   README.md                  完整说明
   tools/publish.py           一条命令打包 + 发布
 
 已知限制
   - 窗口依赖 WebView2 运行时（Win11 预装；Win10 若缺失会自动退回浏览器）
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.0.1.exe
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.1.1.exe
+  - CS2 每次大更新后仍建议点一次「更新换肤与插件」，让运行时跟着游戏走
