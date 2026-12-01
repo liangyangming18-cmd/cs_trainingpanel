@@ -12,6 +12,7 @@ CS2 训练工作台 · 本地服务端
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -3158,16 +3159,19 @@ def _make_lnk(lnk: Path, target: str, args: str, workdir: str, icon: str, desc: 
     ).format(lnk=q(lnk), target=q(target), args=q(args), cwd=q(workdir),
              icon=q(icon), desc=q(desc))
     lnk.parent.mkdir(parents=True, exist_ok=True)
+    # 用 -EncodedCommand 传脚本：路径和描述里有中文，直接走命令行会按 ANSI 解码成乱码
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     try:
         proc = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script],
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
             capture_output=True, timeout=40,
         )
         code, out = proc.returncode, (proc.stdout or b"") + (proc.stderr or b"")
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(f"调用 PowerShell 失败：{exc}") from exc
     if code != 0 or not lnk.exists():
-        raise RuntimeError("创建快捷方式失败：" + out.decode("utf-8", "ignore")[:200])
+        detail = out.decode("gbk", "ignore").strip() or out.decode("utf-8", "ignore").strip()
+        raise RuntimeError("创建快捷方式失败：" + detail[:200])
 
 
 def persist_status(force: bool = False) -> dict:
@@ -3185,20 +3189,36 @@ def persist_status(force: bool = False) -> dict:
     return data
 
 
+def _lnk_target(lnk: Path) -> str:
+    """从 .lnk 里捞出目标 exe 路径（不依赖 COM，按 UTF-16 字符串扫）。"""
+    try:
+        data = lnk.read_bytes()
+    except OSError:
+        return ""
+    text = data.decode("utf-16-le", errors="ignore")
+    found = re.findall(r"[A-Za-z]:\\[^\x00-\x1f\"<>|*?]{3,220}\.exe", text)
+    return found[-1] if found else ""
+
+
 def _refresh_launch_link(state: dict) -> None:
     """升级 / 回退换了 exe 文件名后，把开机自启的快捷方式指过去。"""
     if not FROZEN:
         return
     cur = str(Path(sys.executable).resolve())
-    prev = str(state.get("launchExe") or "")
     link = _startup_link()
-    if link.exists() and prev != cur:
-        try:
-            _make_lnk(link, cur, "--no-browser", str(APP_DIR), cur,
-                      "CS2 Workbench（-insecure 人机 + 换肤）")
-            log(state, f"开机自启已指向新版本：{Path(cur).name}")
-        except Exception as exc:  # noqa: BLE001
-            log(state, f"更新开机自启失败（不影响使用）：{exc}", "error")
+    if link.exists() and state.get("launchFixFor") != cur:
+        target = _lnk_target(link)
+        # 读不出目标时，退回「上次记录的 exe 和现在不一样」这个判断
+        stale = (target and target.lower() != cur.lower()) or (not target and state.get("launchExe") not in (None, "", cur))
+        if stale:
+            try:
+                _make_lnk(link, cur, "--no-browser", str(APP_DIR), cur,
+                          "CS2 Workbench（-insecure 人机 + 换肤）")
+                log(state, f"开机自启已指向当前版本：{Path(cur).name}")
+                state["launchFixFor"] = cur
+            except Exception as exc:  # noqa: BLE001
+                log(state, f"更新开机自启失败（不影响使用）：{exc}", "error")
+                state["launchFixFor"] = cur  # 同一个版本只试一次，别每次启动都刷错误
     state["launchExe"] = cur
 
 
