@@ -2991,12 +2991,26 @@ def _install_worker(tag: str) -> None:
         asset = _pick_exe_asset(rel)
         name = str(asset.get("name") or f"CS2.Workbench.v{version}.exe")
         url = str(asset.get("browser_download_url") or "")
+        api_url = str(asset.get("url") or "")  # API 资产地址，github.com 被挡时照样能下
         total = int(asset.get("size") or 0)
-        if not url:
+        soup = [u for u in (api_url, url) if u]
+        if not soup:
             raise RuntimeError("这个版本没有可用的下载地址")
         local = UPDATE_DIR / name
         _install_set(state="downloading", total=total, msg=f"正在下载 {name}…")
-        _download_asset(url, local, total)
+        last: Exception | None = None
+        for idx, src in enumerate(soup):
+            try:
+                _download_asset(src, local, total)
+                last = None
+                break
+            except Exception as exc:  # noqa: BLE001
+                last = exc
+                local.with_name(local.name + ".part").unlink(missing_ok=True)
+                if idx + 1 < len(soup):
+                    _install_set(msg="这条线路不通，换备用地址重试…")
+        if last is not None:
+            raise last
         _install_set(state="verifying", pct=100, msg="校验安装包…")
         _verify_exe(local, tag)
 
