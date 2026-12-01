@@ -1290,16 +1290,34 @@ def set_mode(state: dict, paths: dict, mode: str) -> None:
 
 
 def set_difficulty(state: dict, paths: dict, level: str) -> None:
+    """切难度：模组包与游戏目录的 overrides/botprofile.vpk 一起换。
+
+    CS2BotImprover 面板改的也是模组包根目录这个文件，所以两处必须一致，
+    否则下次部署/自检会把游戏目录覆盖回旧档位。
+    """
     if level not in ("Low", "Medium", "High"):
         raise RuntimeError("难度只能是 Low / Medium / High")
     csgo = paths["csgo"]
-    src = csgo / "overrides" / level / "botprofile.vpk"
-    if not src.exists():
-        src = PKG_BOT / "overrides" / level / "botprofile.vpk"
-    if not src.exists():
+    pkg_root = Path(bot_improver_dir(state) or PKG_BOT)
+    src = next((p for p in (pkg_root / "overrides" / level / "botprofile.vpk",
+                            csgo / "overrides" / level / "botprofile.vpk")
+                if p.is_file() and p.stat().st_size > 0), None)
+    if src is None:
         raise RuntimeError(f"缺少难度文件：overrides/{level}/botprofile.vpk")
+
+    # 1) 模组包本体 —— 内嵌编辑，改的就是它自己那份
+    pkg_dst = pkg_root / "overrides" / "botprofile.vpk"
+    if pkg_dst.parent.is_dir() and src.resolve() != pkg_dst.resolve():
+        try:
+            if not pkg_dst.is_file() or _sha256(pkg_dst) != _sha256(src):
+                _backup_cfg_once(pkg_dst)
+                shutil.copy2(src, pkg_dst)
+        except OSError as exc:  # noqa: BLE001
+            log(state, f"写入模组难度文件失败：{exc}", "error")
+
+    # 2) 游戏目录（运行时真正加载的那份）
     ledger = Ledger(csgo)
-    ledger.put(src, csgo / "overrides" / "botprofile.vpk")
+    ledger.put(pkg_dst if pkg_dst.is_file() else src, csgo / "overrides" / "botprofile.vpk")
     ledger.save()
     state["difficulty"] = level
     log(state, f"人机难度 → {DIFFICULTY_LABEL[level]}")
@@ -1491,9 +1509,6 @@ def write_cfgs(state: dict, paths: dict) -> dict:
     csgo = paths["csgo"]
     if not csgo:
         raise RuntimeError("没有找到 CS2 目录")
-    # 只读镜像：生成启动 cfg 前先从 CS2BotImprover 现读一遍，
-    # 保证游戏里跑的就是模组当前的设置，而不是工作台里过期的缓存。
-    hydrate_from_bot_cfg(state, paths)
     sanitize_invsim(csgo, state)
     cfg_dir = csgo / "cfg"
     cfg_dir.mkdir(parents=True, exist_ok=True)
@@ -1513,9 +1528,15 @@ def write_cfgs(state: dict, paths: dict) -> dict:
         ledger.put_text(cfg_dir / name, text)
     ledger.save()
     log(state, f"已写入配置：wb_match.cfg / gamemode_{mode}_server.cfg")
-    # 注意：v2.2.1 起不再回写 CS2BotImprover 的 my_bot_*.cfg —— 对局页是只读镜像，
-    # 模组内容一律由它自己的 Panel.exe / cfg 管理。
-    return {"files": sorted(files)}
+    # 界面上那几项也直接落到 CS2BotImprover 的预设 cfg（模组包 + 游戏目录两份），
+    # 这样无论从工作台启动还是自己点 Panel.exe 开游戏，跑的都是同一套设置。
+    try:
+        sync = sync_bot_cfg(state, paths)
+        if sync.get("ok"):
+            files[BOT_PRESETS[active_preset(state)]["file"]] = "（原地更新，不是整体覆盖）"
+    except Exception as exc:  # noqa: BLE001
+        log(state, f"同步模组预设失败：{exc}", "error")
+    return {"files": sorted(files), "botSync": state.get("botSync") or {}}
 
 
 # --------------------------------------------------------------------------
@@ -1637,7 +1658,7 @@ def read_bot_cfg(state: dict, paths: dict, preset: str | None = None,
     """读预设文件里的实际值。
 
     默认游戏 cfg 优先（部署后的那份才是运行时真正加载的）；
-    prefer_mod=True 时只看 CS2BotImprover 目录本身，用于「只读镜像」。
+    prefer_mod=True 时只看 CS2BotImprover 目录本身，用于对局页的「从模组重新读取」。
     """
     mod_path, game_path = bot_cfg_paths(state, paths, preset)
     order = (mod_path, game_path) if prefer_mod else (game_path, mod_path)
@@ -1657,10 +1678,101 @@ def read_bot_cfg(state: dict, paths: dict, preset: str | None = None,
     return {"values": values, "source": source, "exists": bool(text)}
 
 
+def apply_pkg_preset(state: dict, paths: dict, preset: str) -> list[str]:
+    """把 gamemode cfg 里 exec 的那行预设改成用户选的这套。
+
+    引擎进图时先 exec gamemode_<mode>.cfg，里面再 exec my_bot_*_config.cfg，
+    所以只改预设文件不改这行指针，界面上换预设是不会生效的。
+    模组包与游戏目录两份一起改。
+    """
+    cfg = (GAMEMODES.get(str((state.get("match") or {}).get("gamemode") or "")) or {}).get("cfg")
+    if not cfg or preset not in BOT_PRESETS:
+        return []
+    names = [cfg]
+    if cfg.endswith("_offline"):
+        names.insert(0, cfg[: -len("_offline")])
+    target = BOT_PRESETS[preset]["file"][:-4]
+    pkg_root = Path(bot_improver_dir(state) or PKG_BOT)
+    csgo = paths.get("csgo")
+    ledger = Ledger(csgo) if csgo else None
+    written: list[str] = []
+    for name in names:
+        pkg = pkg_root / "cfg" / f"{name}.cfg"
+        if not pkg.is_file():
+            continue
+        try:
+            text, newline = _read_cfg(pkg)
+        except OSError:
+            continue
+        new = re.sub(r"^([ \t]*exec[ \t]+)my_bot_[A-Za-z0-9_]+(?:\.cfg)?[ \t]*$",
+                     rf"\1{target}", text, flags=re.I | re.M)
+        if new == text:
+            continue
+        try:
+            _backup_cfg_once(pkg)
+            pkg.write_bytes(new.replace("\n", newline).encode("utf-8"))
+            written.append(str(pkg))
+            game = csgo / "cfg" / f"{name}.cfg" if csgo else None
+            if game is not None and game.is_file() and ledger is not None:
+                ledger.put(pkg, game)
+        except OSError as exc:  # noqa: BLE001
+            log(state, f"同步预设指针失败：{exc}", "error")
+    if ledger is not None:
+        ledger.save()
+    return written
+
+
 def sync_bot_cfg(state: dict, paths: dict, preset: str | None = None) -> dict:
-    """（已停用）v2.2.1 起对局页是 CS2BotImprover 的只读镜像，不再回写任何模组文件。"""
-    return {"ok": False, "readonly": True, "files": [],
-            "error": "只读模式：请在 CS2BotImprover 里改设置，改完回工作台点「刷新读取」"}
+    """把界面设置写回 CS2BotImprover 的预设 cfg，并同步游戏目录那份。
+
+    v2.2.2 起对局页把模组面板的设置能力内嵌进来：改这里等于改模组包本身，
+    其余行（视野、反应、行为树参数）原样保留，只动工作台接管的那几个 cvar。
+    """
+    preset = preset or active_preset(state)
+    mod_path, game_path = bot_cfg_paths(state, paths, preset)
+    mod_dir = bot_cfg_dir(state)
+    fallback = mod_dir / BOT_PRESETS[preset]["file"] if mod_dir else None
+    base = ""
+    newline = "\n"
+    for candidate in (mod_path, game_path, fallback):
+        if candidate and candidate.exists():
+            base, newline = _read_cfg(candidate)
+            if base.strip():
+                break
+    if not base.strip():
+        return {"ok": False, "error": f"找不到预设文件：{BOT_PRESETS[preset]['file']}", "files": []}
+
+    text = base
+    for key, value in managed_cvars(state).items():
+        text = set_cvar(text, key, value)
+
+    written: list[str] = []
+    if mod_path and mod_path.parent.is_dir():
+        try:
+            current = mod_path.read_bytes().decode("utf-8", "replace") if mod_path.exists() else ""
+            if current.replace("\r\n", "\n") != text:
+                if mod_path.exists():
+                    _backup_cfg_once(mod_path)
+                mod_path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+                written.append(str(mod_path))
+        except OSError as exc:  # noqa: BLE001
+            log(state, f"写入模组配置失败：{exc}", "error")
+    if game_path and paths.get("csgo"):
+        try:
+            unchanged = game_path.exists() and read_text(game_path).strip() == text.strip()
+        except OSError:
+            unchanged = False
+        if not unchanged:
+            ledger = Ledger(paths["csgo"])
+            ledger.put_text(game_path, text, newline=newline)
+            ledger.save()
+            written.append(str(game_path))
+
+    written += apply_pkg_preset(state, paths, preset)
+    state["botSync"] = {"at": time.strftime("%H:%M:%S"), "preset": preset,
+                        "files": written, "newline": "CRLF" if newline == "\r\n" else "LF"}
+    return {"ok": True, "preset": preset, "files": written,
+            "values": managed_cvars(state)}
 
 
 def _sha256(path: Path) -> str:
@@ -1674,14 +1786,15 @@ def _sha256(path: Path) -> str:
         return ""
 
 
-def detect_pkg_difficulty() -> str:
+def detect_pkg_difficulty(base: Path | None = None) -> str:
     """包内 overrides/botprofile.vpk 当前是哪一档（与 High/Medium/Low 比哈希）。"""
-    root = PKG_BOT / "overrides" / "botprofile.vpk"
+    overrides = Path(base or PKG_BOT) / "overrides"
+    root = overrides / "botprofile.vpk"
     if not root.is_file():
         return ""
     sig = _sha256(root)
     for key in ("High", "Medium", "Low"):
-        cand = PKG_BOT / "overrides" / key / "botprofile.vpk"
+        cand = overrides / key / "botprofile.vpk"
         if cand.is_file() and cand.stat().st_size == root.stat().st_size and _sha256(cand) == sig:
             return key
     return "custom"
@@ -1705,10 +1818,12 @@ def pkg_preset_for_gamemode(gamemode: str) -> str:
     return ""
 
 
-def pkg_effective_values(gamemode: str, preset: str) -> tuple[dict, list[str]]:
+def pkg_effective_values(gamemode: str, preset: str,
+                         base: Path | None = None) -> tuple[dict, list[str]]:
     """按游戏里的执行顺序合并读取模组 cfg：先 gamemode，再预设（预设后压生效）。"""
+    root = Path(base or PKG_BOT)
     files: list[Path] = []
-    buy = PKG_BOT / "cfg" / "bot_buy.cfg"
+    buy = root / "cfg" / "bot_buy.cfg"
     if buy.is_file():
         files.append(buy)  # 机器人买什么（预设里的 bot_buy 别名指向它）
     cfg = (GAMEMODES.get(gamemode) or {}).get("cfg")
@@ -1718,10 +1833,10 @@ def pkg_effective_values(gamemode: str, preset: str) -> tuple[dict, list[str]]:
         if cfg.endswith("_offline"):
             names.insert(0, cfg[: -len("_offline")])
         for name in names:
-            candidate = PKG_BOT / "cfg" / f"{name}.cfg"
+            candidate = root / "cfg" / f"{name}.cfg"
             if candidate.is_file():
                 files.append(candidate)
-    preset_file = PKG_BOT / "cfg" / (BOT_PRESETS.get(preset) or BOT_PRESETS["normal"])["file"]
+    preset_file = root / "cfg" / (BOT_PRESETS.get(preset) or BOT_PRESETS["normal"])["file"]
     if preset_file.is_file():
         files.append(preset_file)
     values: dict[str, str] = {}
@@ -1735,17 +1850,17 @@ def pkg_effective_values(gamemode: str, preset: str) -> tuple[dict, list[str]]:
 
 
 def bot_package_info(state: dict, paths: dict) -> dict:
-    """对局页「只读镜像」的数据源：全部现读 CS2BotImprover 目录，不做任何写入。"""
+    """对局页的数据源：现读 CS2BotImprover 目录，同时也是设置写回的目标。"""
     root = Path(bot_improver_dir(state) or PKG_BOT)
     if not root.is_dir():
-        return {"exists": False, "readonly": True, "dir": str(root), "values": {}}
+        return {"exists": False, "readonly": False, "writable": False, "dir": str(root), "values": {}}
     gamemode = str((state.get("match") or {}).get("gamemode") or "")
     preset = pkg_preset_for_gamemode(gamemode) or active_preset(state)
-    values, sources = pkg_effective_values(gamemode, preset)
+    values, sources = pkg_effective_values(gamemode, preset, root)
     if not values:
         data = read_bot_cfg(state, paths, preset, prefer_mod=True)
         values, sources = data["values"], [data["source"]] if data["source"] else []
-    difficulty = detect_pkg_difficulty()
+    difficulty = detect_pkg_difficulty(root)
 
     stamps: list[float] = []
     for pattern, base in (("*.cfg", root / "cfg"), ("*.vpk", root / "overrides")):
@@ -1759,7 +1874,8 @@ def bot_package_info(state: dict, paths: dict) -> dict:
     cfg_dir = root / "cfg"
     return {
         "exists": True,
-        "readonly": True,
+        "readonly": False,
+        "writable": True,
         "dir": str(root),
         "panel": _file_version(panel) if panel.is_file() else "",
         "panelTime": time.strftime("%Y-%m-%d", time.localtime(panel.stat().st_mtime)) if panel.is_file() else "",
@@ -1777,21 +1893,22 @@ def bot_package_info(state: dict, paths: dict) -> dict:
 
 
 def hydrate_from_bot_cfg(state: dict, paths: dict, prefer_mod: bool = True) -> dict:
-    """把 CS2BotImprover 里的真实值读回 state —— 只读镜像，绝不回写模组。
+    """把 CS2BotImprover 里的真实值读回 state，页面刷新时显示的就是游戏里生效的。
 
-    每次 /api/state（含页面刷新）都会调用，所以在 Panel.exe 里改完设置，
-    回工作台刷一下「对局」就是最新状态。
+    每次 /api/state 都会调用：无论设置是在工作台里改的，还是在 Panel.exe 里改的，
+    刷一下「对局」都能看到最新状态。
     """
     m = state.setdefault("match", {})
     preset = pkg_preset_for_gamemode(str(m.get("gamemode") or "")) or active_preset(state)
     if preset in BOT_PRESETS:
         m["preset"] = preset
-    difficulty = detect_pkg_difficulty()
+    difficulty = detect_pkg_difficulty(bot_improver_dir(state) or PKG_BOT)
     if difficulty and difficulty != "custom":
         state["difficulty"] = difficulty
         m["botDifficulty"] = difficulty
 
-    values, _sources = pkg_effective_values(str(m.get("gamemode") or ""), preset)
+    values, _sources = pkg_effective_values(str(m.get("gamemode") or ""), preset,
+                                             bot_improver_dir(state) or PKG_BOT)
     if not values:
         values = read_bot_cfg(state, paths, preset, prefer_mod=prefer_mod)["values"]
     if not values:
@@ -2022,7 +2139,7 @@ def ensure_ready(state: dict, paths: dict, repair: bool = True, quiet: bool = Fa
     if fixed:
         ledger.save()
     try:
-        # 只读镜像：自检只保证工作台自己的启动 cfg 存在，不回写模组预设
+        # 自检只保证工作台自己的启动 cfg 存在；模组预设的写回走 /api/botcfg
         if not (csgo / "cfg" / "wb_match.cfg").exists():
             write_cfgs(state, paths)
     except Exception as exc:  # noqa: BLE001
@@ -2331,7 +2448,7 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.2.1"
+APP_VERSION = "2.2.2"
 
 # CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
 #   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；
@@ -3223,8 +3340,8 @@ class Handler(BaseHTTPRequestHandler):
     def api_state(self) -> dict:
         state = load_state()
         paths = resolve_paths(state)
-        # 每次取状态都从 CS2BotImprover 现读（只读镜像）：
-        # 用户在 Panel.exe / cfg 里改完后，刷新页面就能看到最新值。
+        # 每次取状态都从 CS2BotImprover 现读：在工作台或 Panel.exe 里改完，
+        # 刷新页面就能看到最新值（写回走 /api/botcfg）。
         hydrate_from_bot_cfg(state, paths)
         detected_id = ""
         if not state.get("steamId"):
@@ -3360,16 +3477,38 @@ class Handler(BaseHTTPRequestHandler):
                     state[key] = payload[key]
             write_cfgs(state, paths)
             return {"match": state["match"], "cfg": match_cfg_text(state).splitlines(),
-                    "botcfg": read_bot_cfg(state, paths)}
+                    "botcfg": read_bot_cfg(state, paths), "botpkg": bot_package_info(state, paths),
+                    "botSync": state.get("botSync") or {}}
 
         if route == "/api/botcfg":
-            action = str(payload.get("action") or "read")
-            # v2.2.1 起对局页是只读镜像：绝不把界面值写回 CS2BotImprover
-            if action != "read":
-                raise RuntimeError("对局页只读：请在 CS2BotImprover 里改设置，改完回工作台点「刷新读取」")
-            hydrate_from_bot_cfg(state, paths)
+            action = str(payload.get("action") or "write")
+            # read：反过来把模组当前值读进 state（用于「从模组重新读取」）
+            if action == "read":
+                hydrate_from_bot_cfg(state, paths)
+                return {"match": state["match"], "aim": state.get("aim"), "nades": state.get("nades"),
+                        "botcfg": read_bot_cfg(state, paths), "botpkg": bot_package_info(state, paths),
+                        "files": []}
+            if action != "write":
+                raise RuntimeError("botcfg 只支持 read / write")
+
+            # write：把对局页的设置直接内嵌写进 CS2BotImprover（预设 cfg + gamemode 指针 + 难度 vpk）
+            match = payload.get("match")
+            if isinstance(match, dict):
+                state["match"].update({k: v for k, v in match.items() if k in DEFAULT_STATE["match"]})
+            if payload.get("aim") in ("head", "mixed", "body"):
+                state["aim"] = payload["aim"]
+            if payload.get("nades") in ("off", "less", "normal", "more", "max"):
+                state["nades"] = payload["nades"]
+            level = payload.get("difficulty")
+            if level in ("Low", "Medium", "High"):
+                set_difficulty(state, paths, level)
+            write_cfgs(state, paths)
+            sync = state.get("botSync") or {}
+            log(state, "对局设置已写入 CS2BotImprover 与游戏 cfg"
+                       + (f"（{len(sync.get('files') or [])} 个文件）" if sync.get("files") else ""))
             return {"match": state["match"], "aim": state.get("aim"), "nades": state.get("nades"),
-                    "botcfg": read_bot_cfg(state, paths), "botpkg": bot_package_info(state, paths)}
+                    "botcfg": read_bot_cfg(state, paths), "botpkg": bot_package_info(state, paths),
+                    "botSync": sync, "files": sync.get("files") or []}
 
         if route == "/api/invsim":
             state["invsim"].update({k: v for k, v in (payload.get("invsim") or {}).items()

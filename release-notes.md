@@ -1,34 +1,41 @@
-## v2.2.1 — 模组包升到 CS2BotImprover v1.4.10，对局页改为只读镜像
+## v2.2.2 — 对局页内嵌 CS2BotImprover 设置，取消只读镜像
 
-### 模组包升级（`D:\Klay\Downloads\CS2BotImprover`）
+v2.2.1 的对局页只能看不能改，改任何一项都要切到 Panel.exe，实际不可用。v2.2.2 把模组面板的能力搬进工作台，并直接写回模组包。
 
-按上游 [v1.4.10](https://github.com/ed0ard/CS2-Bot-Improver/releases/tag/v1.4.10) 整包更新，保留本地更新的运行时：
+### 能改什么
 
-| 组件 | 变化 |
+| 分类 | 控件 |
 | --- | --- |
-| Panel.exe | 1.4.9 → **1.4.10** |
-| 强化人机插件组 | BotController / BotVision / BotAimImprover / BotBuy / BotState / BotAI / BotRandomizer / NadeSystem / RoundDamageRecap 全部换成 1.4.10 |
-| cfg / overrides | 预设与 botprofile 覆盖按 1.4.10 重铺，带入 Rush / Retake / DM / Casual / Armsrace 的新支持 |
-| Metamod | 保留 **2.0.0.1494**（上游自带 1491，不降级） |
-| CounterStrikeSharp | 保留 **1.0.381**（与上游核心同哈希） |
-| InventorySimulator | 保留 **3.8.3**（上游包不含换肤插件） |
-| BotHider | 继续 `.disabled`：1.42 上会崩在 `tier0.dll+0xbc62c`，不影响强化人机 |
+| 机器人 | 难度档位（Low / Medium / High）、瞄准习惯（锁头 / 混合 / 锁身）、投掷物（禁用 / 少量 / 正常 / 更多 / 狂丢）、机器人数量 0–10 |
+| 回合规则 | 回合时长 0.5–3 分钟、冻结 0–15 秒、起始金钱 0–16000、C4 30–60 秒、友军伤害、直接进图、应用 AI 设置 |
+| 强化预设 | 常规强化 / 自由混战 / 冲锋 Rush、机器人物品（随机 / 全甲 / 全甲步枪 / 全甲狙击 / 全甲手枪）、ECO 上限、允许机器人买雷 |
+| 启动 | 模式、地图、附加启动参数 |
 
-### 对局页：只读镜像
+改完 0.4 秒自动写盘；顶栏仍有「从模组重新读取」，在 Panel.exe 里改完可以读回来。
 
-- 所有来自 CS2BotImprover 的数值只解析、只展示，**工作台不再写入或覆盖模组的任何文件**
-- 按游戏真实执行顺序合并：`bot_buy.cfg` → `gamemode_<mode>.cfg` → `_offline` 变体 → `my_bot_<preset>_config.cfg`
-- 难度档位用 `overrides/botprofile.vpk` 与 High/Medium/Low 哈希比对得出，显示的是包里真正生效的那一档
-- 在 Panel.exe 或 cfg 里改完，回工作台点「刷新读取」即可看到最新值；启动前也会重新读一遍
-- 移除「写入插件配置 / 从插件读取」，`POST /api/botcfg` 返回只读错误
-- 可编辑的只剩启动参数：模式、地图、附加参数、直接进图、应用 AI 设置
+### 写回哪些文件
 
-### 验证
+- `CS2BotImprover\cfg\my_bot_<预设>_config.cfg`：只改工作台接管的 cvar，其余行原样保留
+- `CS2BotImprover\cfg\gamemode_<模式>.cfg` 与 `_offline` 变体：把 `exec my_bot_*` 指针改成当前预设
+- `CS2BotImprover\overrides\botprofile.vpk`：切难度时按 `overrides\<档>\botprofile.vpk` 覆盖
+- `game\csgo\cfg` 与 `game\csgo\overrides`：同步一份，运行时加载的就是这套
+- 首次改动前备份到 `botcfg-backup\`
 
-- 改包内 `bot_quota` 10→7，接口与页面立刻显示 7；恢复后回到 10
-- 调 `/api/match` 与 `/api/botcfg` 后，包内 30+ 个 cfg / config.json 的哈希与 mtime 全部未变
-- 单文件 exe 冒烟：`app 2.2.1 / frozen True / mode offline / compat ok`
+### 接口
+
+- `POST /api/botcfg` 恢复写入：`action: "write"` 写全套（预设 + 指针 + 难度 + 游戏 cfg），`action: "read"` 反向读取
+- `POST /api/difficulty` 现在同时改模组包与游戏目录的 `botprofile.vpk`（以前只改游戏目录，会被下次部署覆盖回去）
+- `POST /api/match` 也会顺手同步模组预设；`/api/state` 继续从模组现读真实值
+- `botpkg.readonly = false`、`botpkg.writable = true`
+
+### 实测
+
+- 写入 `bot_quota 8 / mp_roundtime 2.5 / freeze 5 / startmoney 1200 / c4 45 / eco 3200 / 全甲步枪 / 买雷开`，模组包与游戏 cfg 双份更新，读回一致
+- 难度切 High：模组包与游戏目录 vpk 同哈希（134,263 字节）
+- 预设切 Rush：模组包 + 游戏目录共 4 份 gamemode cfg 的 exec 指针全部改对
+- 页面点预设 → 自动保存生效，同步状态显示「已写回模组包（时间 · N 个文件）」
+- 测试后已恢复模组包与游戏 cfg 原值，哈希与测试前一致
 
 ### 下载
 
-`CS2.Workbench.v2.2.1.exe`（GitHub 会把附件名里的空格换成点，改回原名或直接用都能跑）
+`CS2.Workbench.v2.2.2.exe`（GitHub 会把附件名里的空格换成点，改回原名或直接用都能跑）

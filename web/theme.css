@@ -1264,7 +1264,7 @@ body.is-offline .app {
   color: var(--text-3);
 }
 
-/* ---------------- 对局：CS2BotImprover 只读镜像 ---------------- */
+/* ---------------- 对局：内嵌 CS2BotImprover 设置 ---------------- */
 
 .readout-banner {
   display: flex;

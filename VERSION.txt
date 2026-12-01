@@ -1,65 +1,64 @@
 CS2 WORKBENCH
-版本: v2.2.1
-程序名: CS2 Workbench v2.2.1.exe
+版本: v2.2.2
+程序名: CS2 Workbench v2.2.2.exe
 构建: 2026-12-02（适配 CS2 1.42.0.1 / build 27045800，模组包 CS2BotImprover v1.4.10）
 
-本次两件事：
-  1) 把 CS2BotImprover 整包升到上游 v1.4.10
-  2) 对局页改成 CS2BotImprover 的只读镜像（只显示、只读取，不回写）
+本次一件事：对局页从「只读镜像」改成「内嵌 CS2BotImprover 设置」，取消镜像。
 
-1) 模组包升级到 v1.4.10
-   上游说明：修崩溃、新增 773 张贴纸与 8 个音乐盒、重构补丁、更新
-   Rush / Retake / DM / Casual / Armsrace 支持。
-   - Panel.exe 1.4.9 → 1.4.10
-   - 强化人机插件组（BotController / BotVision / BotAimImprover / BotBuy /
-     BotState / BotAI / BotRandomizer / NadeSystem / RoundDamageRecap）
-     全部替换成 1.4.10 版本
-   - cfg / overrides / backup/gameinfo.gi 按上游重铺
-   - 保留（比上游新，不能降级）：
-       Metamod 2.0.0.1494（上游自带 1491）
-       CounterStrikeSharp 1.0.381（与上游核心完全同哈希）
-       InventorySimulator 3.8.3（上游包不含换肤插件）
-   - BotHider 继续禁用：这只原生插件在 CS2 1.42 上会崩在 tier0.dll+0xbc62c，
-     与强化人机无关；文件保留为 BotHider.vdf.disabled / BotHiderImpl.off
+1) 取消只读镜像
+   v2.2.1 把对局页做成了只能看的看板，改任何东西都得切到 Panel.exe，实际用起来是残废的。
+   v2.2.2 把模组面板的能力直接搬进对局页：
+   - 可编辑：难度档位、机器人数量、回合时长、冻结时间、起始金钱、C4 计时、
+     友军伤害、瞄准习惯、投掷物、机器人预设、机器人物品、ECO 上限、允许买雷、
+     模式、地图、附加参数、直接进图、应用 AI 设置
+   - 改动后 0.4 秒自动写盘，不用每项都点保存
+   - 顶栏保留「从模组重新读取」：在 Panel.exe 里改完，点一下就能读回工作台
 
-2) 对局页 = 只读镜像
-   以前工作台会把界面上的值写回 my_bot_*_config.cfg（和 Panel.exe 抢方向盘），
-   现在彻底改成单向读取：
-   - 只显示：预设、难度档位、bot_difficulty、机器人数量、回合时长、冻结时间、
-     起始金钱、C4 计时、友军伤害、机器人买雷、ECO 上限、机器人物品
-   - 数值来源按游戏真实执行顺序合并：
-       bot_buy.cfg → gamemode_<模式>.cfg → gamemode_<模式>_offline.cfg →
-       my_bot_<预设>_config.cfg
-   - 难度不看记忆值，直接对 overrides/botprofile.vpk 与 High/Medium/Low 做哈希比对
-   - 在 Panel.exe 或 cfg 里改完，回工作台点「刷新读取」即可看到最新状态；
-     每次启动游戏前也会重新读一遍再生成启动 cfg
-   - 已移除「写入插件配置」「从插件读取」，POST /api/botcfg 直接返回只读错误
-   - 仍可编辑的只剩启动参数：模式、地图、附加参数、直接进图、应用 AI 设置
+2) 写回 CS2BotImprover 的哪些文件
+   - 预设本体：cfg/my_bot_<预设>_config.cfg
+     只改工作台接管的那十几个 cvar，视野、反应、行为树等其余行原样保留
+   - 预设指针：cfg/gamemode_<模式>.cfg 与 _offline 变体里的 exec my_bot_* 行
+     不换这行，界面上换预设是无效的（引擎进图时只会 exec 旧的那套）
+   - 难度：overrides/<档>/botprofile.vpk → overrides/botprofile.vpk
+     模组包与游戏目录两份一起换，避免下次部署/自检被覆盖回旧档
+   - 游戏目录：game/csgo/cfg 下的同名文件同步一份，
+     从 Panel.exe 启动还是从工作台启动，跑的都是同一套设置
+   - 首次改动前自动备份到 botcfg-backup/，后悔了能换回去
 
-3) 兼容性与自检（沿用 v2.1.1，未改逻辑）
+3) 页面结构
+   A 模组包状态：目录、Panel 版本、最近改动、当前预设、规模 + 游戏内当前生效值
+   B 机器人：难度档位、瞄准习惯、投掷物、机器人数量
+   C 回合规则：回合时长、冻结、起始钱、C4、友伤、直接进图、应用 AI 设置
+   D 强化人机预设：预设、机器人物品、ECO、允许买雷、写盘状态、应用按钮
+   E 模式、地图与启动参数
+   难度、预设、装备、开关、滑块都会在改动后自动保存
+
+4) 兼容性与自检（沿用 v2.1.1 / v2.2.1，未改逻辑）
    - 运行时缺文件 / 挂载点丢失 / Metamod 偏旧 / 换肤非最新 四类故障分别识别
    - 「更新换肤与插件」仍是整套复原：CSS 核心 → Metamod → vdf → gameinfo → 换肤
-   - 自检不再回写模组预设，只保证工作台的 wb_match.cfg 存在
+   - 自检只保证工作台自己的启动 cfg 存在，不会覆盖你手工调过的模组预设
 
-实测
-  - 面板识别到 Panel.exe 1.4.10，预设「常规强化」，难度「中等」（哈希比对）
-  - 生效值：bot_quota 10 / bot_difficulty 5 / mp_roundtime 1.92 / mp_freezetime 15 /
-    mp_startmoney 800 / mp_c4timer 50 / mp_eco_limit 2800 / ff 开 / 买雷 关
-  - 改包内 bot_quota 10→7，/api/state 立刻返回 7，恢复后又回到 10
-  - 调 /api/match 与 /api/botcfg 后，模组包 30+ 个 cfg/config.json 哈希与 mtime 全部未变
+实测（v2.2.2 真机）
+  - 写入 bot_quota 8 / round_time 2.5 / freeze 5 / startmoney 1200 / c4 45 / eco 3200 /
+    全甲步枪 / 买雷开 → 模组包与游戏 cfg 同步更新，接口读回值全部一致
+  - 难度切 High：模组包与游戏目录 botprofile.vpk 同哈希，均为 High 档（134,263 字节）
+  - 预设切 Rush：gamemode_competitive.cfg 与 _offline 变体（模组包 + 游戏目录共 4 份）
+    的 exec 指针全部改为 my_bot_rush_config，接口返回 preset=rush
+  - 页面点击预设 → 0.4 秒后自动写盘，同步状态显示「已写回模组包（时间 · N 个文件）」
+  - 测试后已把模组包与游戏 cfg 恢复原值，哈希与测试前一致
 
 仓库
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.2.1   源码即该 tag 下的提交
+  tag: v2.2.2   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.2.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+  CS2 Workbench v2.2.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
   server.py / web/ / tools/  源码
   README.md                  完整说明
   tools/publish.py           一条命令打包 + 发布
 
 已知限制
   - 窗口依赖 WebView2 运行时（Win11 预装；Win10 若缺失会自动退回浏览器）
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.2.1.exe
-  - 对局页故意不提供编辑：想改难度 / 回合规则 / 装备，请用 CS2BotImprover 的 Panel.exe
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.2.2.exe
+  - 工作台只接管十来个 cvar；想调视野、反应、行为树参数，仍请用 CS2BotImprover 的 Panel.exe
   - CS2 每次大更新后仍建议点一次「更新换肤与插件」，让运行时跟着游戏走

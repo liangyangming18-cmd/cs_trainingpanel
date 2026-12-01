@@ -371,7 +371,7 @@ function renderMatch() {
       <div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`).join("");
   }
 
-  // 当前生效配置：全部来自模组包，只读
+  // 游戏内当前生效值：实时解析自模组包，作为编辑时的对照
   const readout = $("#match-readout");
   if (readout) {
     const v = pkg.values || {};
@@ -411,11 +411,38 @@ function renderMatch() {
   const src = $("#readout-source");
   if (src) {
     src.textContent = pkg.source
-      ? `实时解析自 ${pkg.source}`
-      : "还没找到预设 cfg：先在 CS2BotImprover 里跑一次 Panel 或安装模组";
+      ? `实时解析自 ${pkg.source}（本页改动会写回同一个模组包）`
+      : "还没找到预设 cfg：先在 CS2BotImprover 里跑一次 Panel，或在工作台里应用一次设置";
   }
 
-  // 启动参数（可编辑，只影响启动命令）
+  // 机器人 / 回合规则 / 强化预设：全部可编辑，改完自动写回模组包 + 游戏 cfg
+  $("#diff-row").innerHTML = Object.entries(META.difficulty).map(([key, label]) => `
+    <button class="chip ${S.difficulty === key ? "is-active" : ""}" data-diff="${key}">${esc(label)}</button>`).join("");
+  $("#diff-note").textContent = {
+    Low: "botprofile.vpk = Low：反应慢、精度低，适合练枪与熟悉地图",
+    Medium: "botprofile.vpk = Medium：按 HLTV 数据混合，默认推荐",
+    High: "botprofile.vpk = High：极限反应与准度，压枪与预瞄训练",
+    custom: "当前 vpk 与三档原始文件都不一致：多半是你在 CS2BotImprover 里自己调过",
+  }[S.difficulty] || "";
+
+  $$("#aim-row .chip").forEach((b) => b.classList.toggle("is-active", b.dataset.aim === S.aim));
+  $$("#nades-row .chip").forEach((b) => b.classList.toggle("is-active", b.dataset.nades === S.nades));
+
+  $("#quota").value = m.botQuota;
+  $("#quota-val").textContent = m.botQuota;
+  $("#roundtime").value = m.roundTime;
+  $("#roundtime-val").textContent = m.roundTime;
+  $("#freezetime").value = m.freezeTime;
+  $("#freezetime-val").textContent = m.freezeTime;
+  $("#startmoney").value = m.startMoney;
+  $("#startmoney-val").textContent = m.startMoney;
+  $("#c4timer").value = m.c4timer ?? 40;
+  $("#c4timer-val").textContent = m.c4timer ?? 40;
+  $("#extraargs").value = m.extraArgs || "";
+  $("#ff").classList.toggle("is-on", !!m.friendlyFire);
+  $("#automap").classList.toggle("is-on", !!m.autoMap);
+  $("#applycmds").classList.toggle("is-on", !!m.applyPluginCmds);
+
   $("#gamemode-row").innerHTML = Object.entries(META.gamemodes).map(([key, g]) => `
     <button class="chip ${m.gamemode === key ? "is-active" : ""}" data-gamemode="${key}">${esc(g.label)}</button>`).join("");
 
@@ -424,11 +451,42 @@ function renderMatch() {
       <b>${esc(id.replace("de_", "").replace("cs_", ""))}</b><span>${esc(cn)}</span>
     </button>`).join("");
 
-  $("#extraargs").value = m.extraArgs || "";
-  $("#automap").classList.toggle("is-on", !!m.autoMap);
-  $("#applycmds").classList.toggle("is-on", !!m.applyPluginCmds);
-
+  renderBotSync();
   renderCompat();
+}
+
+function renderBotSync() {
+  const m = S.match;
+  const presets = (META && META.presets) || {};
+  const loadouts = (META && META.loadouts) || {};
+  const row = $("#preset-row");
+  if (!row) return;
+
+  row.innerHTML = Object.entries(presets).map(([key, p]) => `
+    <button class="chip ${m.preset === key ? "is-active" : ""}" data-preset="${key}">${esc(p.label)}</button>`).join("");
+  $("#preset-note").textContent = (presets[m.preset] || {}).desc || "";
+
+  $("#loadout-row").innerHTML = Object.entries(loadouts).map(([key, l]) => `
+    <button class="chip ${m.loadout === key ? "is-active" : ""}" data-loadout="${key}">${esc(l.label)}</button>`).join("");
+
+  $("#ecolimit").value = m.ecoLimit ?? 2800;
+  $("#ecolimit-val").textContent = m.ecoLimit ?? 2800;
+  $("#botnades").classList.toggle("is-on", !!m.botGrenades);
+
+  const pkg = (META && META.botpkg) || {};
+  const sync = (META && META.botSync) || {};
+  const dot = $("#sync-dot");
+  const ok = !!pkg.exists;
+  if (dot) dot.className = "sync-dot" + (ok ? " is-on" : " is-off");
+  const count = (sync.files || []).length;
+  $("#sync-text").textContent = ok
+    ? (sync.at
+        ? `已写回模组包（${sync.at}${count ? ` · ${count} 个文件` : " · 无变化"}）`
+        : `当前生效：${pkg.presetLabel || (presets[m.preset] || {}).label || m.preset}，点「应用设置到模组包」落盘`)
+    : "还没找到 CS2BotImprover 的预设 cfg，先检查上面的模组目录";
+  $("#sync-path").textContent = pkg.dir
+    ? `${pkg.dir}\\cfg\\${pkg.presetFile || (presets[m.preset] || {}).file || ""}`
+    : "—";
 }
 
 function renderCompat() {
@@ -540,17 +598,17 @@ function collectMatch() {
   return {
     gamemode: m.gamemode,
     map: m.map,
-    botQuota: m.botQuota,
-    roundTime: m.roundTime,
-    freezeTime: m.freezeTime,
-    startMoney: m.startMoney,
-    c4timer: m.c4timer,
-    ecoLimit: m.ecoLimit,
+    botQuota: Number($("#quota").value),
+    roundTime: Number($("#roundtime").value),
+    freezeTime: Number($("#freezetime").value),
+    startMoney: Number($("#startmoney").value),
+    c4timer: Number($("#c4timer").value),
+    ecoLimit: Number($("#ecolimit").value),
     preset: m.preset,
     loadout: m.loadout,
-    botGrenades: !!m.botGrenades,
+    botGrenades: $("#botnades").classList.contains("is-on"),
     extraArgs: ($("#extraargs").value || "").trim(),
-    friendlyFire: !!m.friendlyFire,
+    friendlyFire: $("#ff").classList.contains("is-on"),
     autoMap: $("#automap").classList.contains("is-on"),
     applyPluginCmds: $("#applycmds").classList.contains("is-on"),
     botDifficulty: m.botDifficulty,
@@ -1117,7 +1175,7 @@ async function saveMatch(silent) {
   SAVE.pending = false;
   applyState(data.state);
   setSaveState("已保存");
-  if (!silent) toast("已写入 cfg/wb_match.cfg");
+  if (!silent) toast("已写回 CS2BotImprover 与 cfg/wb_match.cfg");
   return data;
 }
 
@@ -1165,6 +1223,10 @@ function bind() {
     const data = await api("/api/open", { target: "bot" });
     if (data) toast("已在资源管理器中打开 CS2BotImprover");
   });
+  $("#open-bot-cfg").addEventListener("click", async () => {
+    const data = await api("/api/open", { target: "botcfgdir" });
+    if (data) toast("已打开模组的 cfg 目录");
+  });
 
   $("#gamemode-row").addEventListener("click", (ev) => {
     const chip = ev.target.closest("[data-gamemode]");
@@ -1182,29 +1244,124 @@ function bind() {
     renderActionbar();
     markDirty();
   });
+
+  // 难度：直接换 overrides/botprofile.vpk（模组包 + 游戏目录一起）
+  $("#diff-row").addEventListener("click", async (ev) => {
+    const chip = ev.target.closest("[data-diff]");
+    if (!chip || chip.dataset.diff === S.difficulty) return;
+    const level = chip.dataset.diff;
+    const data = await api("/api/difficulty", { level });
+    if (data) {
+      applyState(data.state);
+      toast(`难度已切到 ${level}，模组包与游戏目录的 botprofile.vpk 都已更新`);
+    }
+  });
+
+  $("#aim-row").addEventListener("click", (ev) => {
+    const chip = ev.target.closest("[data-aim]");
+    if (!chip || chip.dataset.aim === S.aim) return;
+    S.aim = chip.dataset.aim;
+    renderMatch();
+    markDirty();
+  });
+  $("#nades-row").addEventListener("click", (ev) => {
+    const chip = ev.target.closest("[data-nades]");
+    if (!chip || chip.dataset.nades === S.nades) return;
+    S.nades = chip.dataset.nades;
+    renderMatch();
+    markDirty();
+  });
+  $("#preset-row").addEventListener("click", (ev) => {
+    const chip = ev.target.closest("[data-preset]");
+    if (!chip || chip.dataset.preset === S.match.preset) return;
+    S.match.preset = chip.dataset.preset;
+    renderMatch();
+    markDirty();
+  });
+  $("#loadout-row").addEventListener("click", (ev) => {
+    const chip = ev.target.closest("[data-loadout]");
+    if (!chip || chip.dataset.loadout === S.match.loadout) return;
+    S.match.loadout = chip.dataset.loadout;
+    renderMatch();
+    markDirty();
+  });
+
+  const sliderPairs = [
+    ["quota", "quota-val", "botQuota"],
+    ["roundtime", "roundtime-val", "roundTime"],
+    ["freezetime", "freezetime-val", "freezeTime"],
+    ["startmoney", "startmoney-val", "startMoney"],
+    ["c4timer", "c4timer-val", "c4timer"],
+    ["ecolimit", "ecolimit-val", "ecoLimit"],
+  ];
+  sliderPairs.forEach(([id, labelId, field]) => {
+    const el = $("#" + id);
+    el.addEventListener("input", () => {
+      const raw = el.value;
+      $("#" + labelId).textContent = raw;
+      S.match[field] = field === "roundTime" ? Number(raw) : Number(raw);
+      markDirty();
+    });
+  });
+
+  [["ff", "friendlyFire"], ["botnades", "botGrenades"]].forEach(([id, field]) => {
+    $("#" + id).addEventListener("click", () => {
+      $("#" + id).classList.toggle("is-on");
+      S.match[field] = $("#" + id).classList.contains("is-on");
+      markDirty();
+    });
+  });
+  $("#automap").addEventListener("click", () => {
+    $("#automap").classList.toggle("is-on");
+    S.match.autoMap = $("#automap").classList.contains("is-on");
+    markDirty();
+  });
+  $("#applycmds").addEventListener("click", () => {
+    $("#applycmds").classList.toggle("is-on");
+    S.match.applyPluginCmds = $("#applycmds").classList.contains("is-on");
+    markDirty();
+  });
+
   $("#match-refresh").addEventListener("click", async () => {
     const btn = $("#match-refresh");
     btn.disabled = true;
     btn.textContent = "读取中…";
     try {
-      const data = await api("/api/state");
+      const data = await api("/api/botcfg", { action: "read" });
       if (data) {
-        applyState(data);
-        toast("已重新读取 CS2BotImprover 的当前设置");
+        applyState(data.state);
+        toast("已从 CS2BotImprover 重新读取当前设置");
       }
     } finally {
       btn.disabled = false;
-      btn.textContent = "刷新读取";
+      btn.textContent = "从模组重新读取";
     }
   });
 
-  $("#automap").addEventListener("click", () => {
-    $("#automap").classList.toggle("is-on");
-    markDirty();
-  });
-  $("#applycmds").addEventListener("click", () => {
-    $("#applycmds").classList.toggle("is-on");
-    markDirty();
+  // 显式落盘：一次写全（预设 cfg + gamemode 指针 + 难度 vpk + 游戏 cfg）
+  $("#botcfg-save").addEventListener("click", async () => {
+    const btn = $("#botcfg-save");
+    btn.disabled = true;
+    btn.textContent = "写入中…";
+    try {
+      const data = await api("/api/botcfg", {
+        action: "write",
+        match: collectMatch(),
+        aim: S.aim,
+        nades: S.nades,
+        difficulty: S.difficulty,
+      });
+      if (data) {
+        applyState(data.state);
+        const files = (data.result && data.result.files) || [];
+        toast(files.length
+          ? `已写入 CS2BotImprover（${files.length} 个文件）与游戏 cfg`
+          : "设置已应用：模组包内容没有变化");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "应用设置到模组包";
+    }
   });
 
   $("#match-save").addEventListener("click", () => saveMatch(false));
