@@ -225,12 +225,24 @@ SITE_URL = "https://inventory.cstrike.app"
 
 # 换肤模式下需要停用的机器人插件
 BOT_PLUGINS = [
-    "BotAI", "BotAimImprover", "BotBuy", "BotControllerImpl",
+    "BotAI", "BotAimImprover", "BotBuy", "BotControllerImpl", "BotHiderImpl",
     "BotRandomizer", "BotState", "NadeSystem", "RoundDamageRecap",
 ]
 
-# 这些插件对应的原生模块未适配 CS2 1.42（进图后崩在 tier0），装完/自检时统一禁用
-BROKEN_PLUGIN_ENTRIES = ("BotHider.vdf", "BotHiderImpl")
+# BotHider：让 bot 用真人的名字 / SteamID（连带客户端头像）与徽章。
+# 0.7.1 在 CS2 2026-11-23 之后的版本里进图必崩（tier0.dll+0xbc62c，0xc0000005），
+# 上游 0.7.2 修的就是这个；工作台要求至少 HIDER_MIN_VERSION，低了自己升。
+HIDER_MIN_VERSION = "0.7.2"
+HIDER_FILES = (
+    "addons/BotHider/bin/win64/BotHider.dll",
+    "addons/BotHider/gamedata.json",
+    "addons/metamod/BotHider.vdf",
+    "addons/counterstrikesharp/shared/0Harmony/0Harmony.dll",
+    "addons/counterstrikesharp/shared/BotHiderApi/BotHiderApi.dll",
+    "addons/counterstrikesharp/shared/BotHiderApi/BotHiderApi.deps.json",
+    "addons/counterstrikesharp/plugins/BotHiderImpl/BotHiderImpl.dll",
+    "addons/counterstrikesharp/plugins/BotHiderImpl/BotHiderImpl.deps.json",
+)
 
 MODES = {
     "offline": {
@@ -510,7 +522,8 @@ def health(state: dict, paths: dict) -> dict:
         result["cssharpVersion"] = plugin_version(cssharp / "api" / "CounterStrikeSharp.API.deps.json")
     result["cssharpAdapted"] = bool(result["cssharpVersion"]) and \
         ver_tuple(result["cssharpVersion"]) >= ver_tuple(MIN_CSS_VERSION)
-    result["botHider"] = (csgo / "addons" / "metamod" / "BotHider.vdf").exists()
+    result["botHider"] = bothider_enabled(csgo)
+    result["botHiderVersion"] = bothider_version(csgo)
 
     # CS2 更新后最常丢的三样：Metamod 二进制、CSS 主程序、换肤插件
     result["metamodVersion"] = installed_metamod_version(csgo)
@@ -599,6 +612,91 @@ def package_cssharp_version() -> str:
 
 def installed_cssharp_version(csgo: Path) -> str:
     return plugin_version(csgo / "addons" / "counterstrikesharp" / "api" / "CounterStrikeSharp.API.deps.json")
+
+
+def bothider_version(root: Path | None) -> str:
+    """从 BotHider.dll 里读版本号（dll 自带 "v0.7.2 @ 49d84c5" 这样的串）。"""
+    if not root:
+        return ""
+    dll = root / "addons" / "BotHider" / "bin" / "win64" / "BotHider.dll"
+    try:
+        blob = dll.read_bytes()
+    except OSError:
+        return ""
+    found = re.search(rb"v(\d+\.\d+\.\d+) @ [0-9a-f]{7}", blob)
+    return found.group(1).decode("ascii", "ignore") if found else ""
+
+
+def bothider_enabled(csgo: Path | None) -> bool:
+    if not csgo:
+        return False
+    meta = csgo / "addons" / "metamod" / "BotHider.vdf"
+    impl = csgo / "addons" / "counterstrikesharp" / "plugins" / "BotHiderImpl"
+    return meta.exists() and impl.is_dir()
+
+
+def ensure_bothider(csgo: Path, ledger: "Ledger") -> list[str]:
+    """BotHider 升级到适配版并挂回去。
+
+    bot「名字/头像和真人一致」= 这个插件把 bot 的 persona name 与 SteamID 换成
+    bot_info.json 里的真选手，客户端按 SteamID 去拿头像。
+    2026-11-23 的 CS2 更新后 0.7.1 会在进图时崩在 tier0.dll+0xbc62c（0xc0000005），
+    整个模组因此被工作台判成"不兼容"而隔离 —— 换肤和强化人机就一起失效了。
+    上游 0.7.2 修掉了这个崩溃，所以这里从"一律禁用"改成"升级并启用"。
+    """
+    steps: list[str] = []
+    pkg_ver = bothider_version(PKG_BOT)
+    cur_ver = bothider_version(csgo)
+    need_upgrade = bool(pkg_ver) and ver_tuple(pkg_ver) >= ver_tuple(HIDER_MIN_VERSION) and (
+        not cur_ver or ver_tuple(cur_ver) < ver_tuple(pkg_ver))
+    if need_upgrade:
+        copied = 0
+        for rel in HIDER_FILES:
+            src = PKG_BOT / rel
+            if not src.is_file():
+                continue
+            dst = csgo / rel
+            try:
+                if dst.is_file() and dst.stat().st_size == src.stat().st_size:
+                    continue
+            except OSError:
+                pass
+            ledger.put(src, dst)
+            copied += 1
+        if copied:
+            steps.append(f"BotHider {cur_ver or '未装'} → {pkg_ver}（真人名字/头像）")
+
+    meta = csgo / "addons" / "metamod"
+    vdf_off = meta / "BotHider.vdf.disabled"
+    if vdf_off.exists() and not (meta / "BotHider.vdf").exists():
+        try:
+            vdf_off.rename(meta / "BotHider.vdf")
+            steps.append("启用 BotHider")
+        except OSError:
+            pass
+    bin_dir = csgo / "addons" / "BotHider" / "bin" / "win64"
+    bin_off = bin_dir / "BotHider.dll.off"
+    if bin_off.exists() and not (bin_dir / "BotHider.dll").exists():
+        try:
+            bin_off.rename(bin_dir / "BotHider.dll")
+            steps.append("启用 BotHider 原生模块")
+        except OSError:
+            pass
+    plugins = csgo / "addons" / "counterstrikesharp" / "plugins"
+    impl = plugins / "BotHiderImpl"
+    impl_off = plugins / "BotHiderImpl.off"
+    if impl_off.is_dir() and not impl.is_dir():
+        try:
+            shutil.move(str(impl_off), str(impl))
+            steps.append("启用 BotHiderImpl")
+        except OSError:
+            pass
+    elif impl_off.is_dir() and impl.is_dir():
+        try:
+            shutil.rmtree(impl_off)
+        except OSError:
+            pass
+    return steps
 
 
 def safe_join(root: Path, rel: str) -> Path | None:
@@ -858,23 +956,10 @@ def install(state: dict, paths: dict) -> dict:
 
     copied = deploy_bot_package(state, csgo, ledger)
 
-    # CS2 1.42 实测：BotHider 原生插件会在进图 20 多秒后崩在 tier0.dll+0xbc62c，
-    # 装完顺手把它和它的 C# 桥接禁用掉（保留文件，改后缀即可随时恢复）。
-    hider_vdf = csgo / "addons" / "metamod" / "BotHider.vdf"
-    if hider_vdf.exists():
-        try:
-            hider_vdf.rename(hider_vdf.with_name("BotHider.vdf.disabled"))
-            log(state, "已禁用 BotHider 原生插件（未适配 CS2 1.42）")
-        except OSError:
-            pass
-    plugins_root = csgo / "addons" / "counterstrikesharp" / "plugins"
-    for name in ("BotHiderImpl", "BotHiderImpl.off"):
-        target = plugins_root / name
-        if name.endswith("Impl") and target.is_dir():
-            try:
-                target.rename(plugins_root / "BotHiderImpl.off")
-            except OSError:
-                pass
+    # BotHider 负责 bot 的真人名字 / SteamID（客户端据此显示真人头像）。
+    # 0.7.1 会在进图时崩在 tier0，0.7.2 修好了 —— 这里升级并挂回去。
+    for step in ensure_bothider(csgo, ledger):
+        log(state, step)
 
     # 换肤插件：只并入插件本体与 gamedata，不动 CSSharp 核心
     inv_plugin = PKG_INV / "addons" / "counterstrikesharp" / "plugins" / "InventorySimulator"
@@ -993,20 +1078,10 @@ def repair_plugins(state: dict, paths: dict) -> dict:
         ledger.put(inv_gamedata, dst / "gamedata" / "inventory-simulator.json")
         copied += 1
 
-    # 6) BotHider 与 1.42 冲突，保持禁用
-    hider = meta_root / "BotHider.vdf"
-    if hider.exists():
-        try:
-            hider.rename(hider.with_name("BotHider.vdf.disabled"))
-        except OSError:
-            pass
-    plugins_root = dst / "plugins"
-    impl = plugins_root / "BotHiderImpl"
-    if impl.is_dir():
-        try:
-            impl.rename(plugins_root / "BotHiderImpl.off")
-        except OSError:
-            pass
+    # 6) BotHider：升级到适配版并挂回去（bot 的真人名字 / 头像）
+    for item in ensure_bothider(csgo, ledger):
+        steps.append(item)
+        copied += 1
 
     ledger.save()
 
@@ -1808,7 +1883,8 @@ def _ensure_plugins(state: dict, paths: dict, ledger: Ledger, fixed: list, missi
     plugins = cssharp / "plugins"
     parked = cssharp / "plugins_off"
     plugins.mkdir(parents=True, exist_ok=True)
-    wanted = list(BOT_PLUGINS) + ["InventorySimulator"]
+    # 仅换肤模式刻意停用了机器人插件，别在自检里又搬回来
+    wanted = ["InventorySimulator"] if state.get("mode") == "skin" else list(BOT_PLUGINS) + ["InventorySimulator"]
     for name in wanted:
         dst = plugins / name
         if dst.is_dir():
@@ -1834,17 +1910,23 @@ def _ensure_plugins(state: dict, paths: dict, ledger: Ledger, fixed: list, missi
             parked.rmdir()
         except OSError:
             pass
-    # BotHider 的原生模块未适配当前 CS2，留着会被 CSSharp 加载并拖崩游戏
-    impl = plugins / "BotHiderImpl"
-    if impl.is_dir():
-        try:
-            if (plugins / "BotHiderImpl.off").is_dir():
-                shutil.rmtree(impl)
-            else:
-                impl.rename(plugins / "BotHiderImpl.off")
-            fixed.append("已禁用 BotHiderImpl")
-        except OSError:
-            pass
+
+
+def _ensure_bothider(state: dict, paths: dict, ledger: Ledger, fixed: list, missing: list) -> None:
+    """BotHider 就位（真人名字 / 头像），旧版顺手升级掉。"""
+    csgo = paths.get("csgo")
+    if not csgo:
+        return
+    if state.get("mode") == "skin":
+        return  # 仅换肤模式保留原版 bot，不挂身份伪装
+    try:
+        steps = ensure_bothider(csgo, ledger)
+    except Exception as exc:  # noqa: BLE001
+        missing.append(f"BotHider: {exc}")
+        return
+    fixed.extend(steps)
+    if not bothider_enabled(csgo):
+        missing.append("BotHider（真人名字/头像）")
 
 
 def _ensure_difficulty(state: dict, paths: dict, ledger: Ledger, fixed: list, missing: list) -> None:
@@ -1866,7 +1948,7 @@ def _ensure_difficulty(state: dict, paths: dict, ledger: Ledger, fixed: list, mi
 
 
 def _ensure_plugins_compat(state: dict, paths: dict, ledger: Ledger, fixed: list, missing: list) -> None:
-    """CounterStrikeSharp 低于适配版就从包内升级；顺手禁用会崩的 BotHider。"""
+    """CounterStrikeSharp / Metamod 低于适配版就从包内升级。"""
     csgo = paths["csgo"]
     css = csgo / "addons" / "counterstrikesharp"
     if not css.is_dir():
@@ -1891,20 +1973,6 @@ def _ensure_plugins_compat(state: dict, paths: dict, ledger: Ledger, fixed: list
         missing.append(f"CounterStrikeSharp {installed} 低于适配版 {MIN_CSS_VERSION}")
 
     meta = csgo / "addons" / "metamod"
-    hider = meta / "BotHider.vdf"
-    if hider.exists():
-        try:
-            hider.rename(hider.with_name("BotHider.vdf.disabled"))
-            fixed.append("已禁用 BotHider")
-        except OSError:
-            pass
-    impl = css / "plugins" / "BotHiderImpl"
-    if impl.is_dir():
-        try:
-            impl.rename(css / "plugins" / "BotHiderImpl.off")
-        except OSError:
-            pass
-
     for name in ("counterstrikesharp.vdf", "BotController.vdf", "BotVision.vdf"):
         s = PKG_BOT / "addons" / "metamod" / name
         if s.exists() and not (meta / name).exists():
@@ -1920,7 +1988,8 @@ def ensure_ready(state: dict, paths: dict, repair: bool = True, quiet: bool = Fa
     fixed: list[str] = []
     missing: list[str] = []
     ledger = Ledger(csgo)
-    steps = (_ensure_gameinfo, _ensure_addons, _ensure_plugins, _ensure_plugins_compat, _ensure_difficulty)
+    steps = (_ensure_gameinfo, _ensure_addons, _ensure_plugins, _ensure_plugins_compat,
+             _ensure_bothider, _ensure_difficulty)
     for step in steps:
         try:
             step(state, paths, ledger, fixed, missing)
@@ -2196,13 +2265,10 @@ def launch(state: dict, paths: dict, use_steam: bool = True) -> dict:
             log(state, "完整模组与当前 CS2 不兼容，已自动切到「强化人机（免插件）」，"
                        "机器人手感仍按所选难度覆盖生效", "error")
     if guard.get("suspended") and state.get("mode") != "boost":
-        # 模组被挂起（上次崩溃后自动隔离）：不再做模组自检，直接按原版开局
-        write_cfgs(state, paths)
-        args = build_launch_args(state, paths)
-        result = _spawn_game(paths, args, use_steam)
-        log(state, "模组处于隔离状态，按原版启动：" + " ".join(args))
-        start_guard_watch(state)
-        return result
+        # 老版本工作台留下的隔离状态：隔离现在等于「免插件强化」，
+        # 直接把模式对齐，别再用「原版」口径启动（那样 bot 名字会变回机器人）。
+        state["mode"] = "boost"
+        log(state, "上次崩溃后模组处于隔离状态 → 本次按「免插件强化」启动")
     # 开局前先自检：gameinfo 挂载、插件目录、难度 vpk 有问题就先补好，
     # 免得点了「启动」进游戏却是原版 bot + 没皮肤
     check = ensure_ready(state, paths, repair=True, quiet=True)
@@ -2238,11 +2304,13 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.3.2"
+APP_VERSION = "2.4.1"
 
 # CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
 #   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；
-#   · Metamod 要 2.0.0.1494+，旧 build 钩不住新版 server.dll / engine2.dll。
+#   · Metamod 要 2.0.0.1494+，旧 build 钩不住新版 server.dll / engine2.dll；
+#   · BotHider 要 0.7.2+，0.7.1 会在进图 20 秒左右崩在 tier0.dll+0xbc62c
+#     （换肤与强化人机其实是同一个崩溃连带的受害者）。
 MIN_CSS_VERSION = "1.0.381"
 MIN_MM_VERSION = "2.0.0.1494"
 
@@ -2468,7 +2536,8 @@ def compat_report(state: dict, paths: dict) -> dict:
     mm_ok = bool(metamod) and ver_tuple(metamod) >= ver_tuple(MIN_MM_VERSION)
     broken = bool(guard.get("broken"))
     stale = bool(game.get("date") and mod.get("date") and game["date"] > mod["date"])
-    hider = bool(csgo and (csgo / "addons" / "metamod" / "BotHider.vdf").exists())
+    hider = bothider_enabled(csgo)
+    hider_ver = bothider_version(csgo) if csgo else ""
 
     # 运行时完整性：游戏更新会把 addons 里的 dll 清掉，只留空目录
     core = csgo / "addons" / "counterstrikesharp" if csgo else None
@@ -2518,12 +2587,19 @@ def compat_report(state: dict, paths: dict) -> dict:
         status = "ok"
         title = f"已适配 CS2 {game.get('version') or '当前版本'}"
         detail = (f"CounterStrikeSharp {installed} + Metamod {metamod} + "
-                  f"换肤 {inv['pkg'] or '?'} 均已就位，换肤与强化 AI 插件都能正常加载。")
-        if hider:
+                  f"换肤 {inv['pkg'] or '?'} + 真人身份 {hider_ver or '未装'} 均已就位，"
+                  "换肤、强化 AI 与 bot 的真人名字/头像都正常。")
+        if hider_ver and ver_tuple(hider_ver) < ver_tuple(HIDER_MIN_VERSION):
             status = "warn"
-            title = "已适配，但残留 BotHider"
-            detail = ("BotHider 原生插件未适配 CS2 1.42，会导致进图后崩溃。"
-                      "点「更新换肤与插件」或重新安装模组即可自动禁用。")
+            title = f"BotHider 需要升到 {HIDER_MIN_VERSION}"
+            detail = (f"当前 BotHider {hider_ver} 在 CS2 {game.get('version') or ''} 上会进图崩溃"
+                      f"（tier0.dll+0xbc62c），连带换肤和强化人机一起失效。"
+                      f"点「更新换肤与插件」升到 {HIDER_MIN_VERSION} 即可。")
+        elif not hider_ver:
+            status = "warn"
+            title = "真人名字/头像插件还没就位"
+            detail = ("BotHider 没装上时 bot 会显示成「机器人 xxx」、头像也是默认图标。"
+                      "点「更新换肤与插件」补齐，bot 的名字/头像就会和真人一致。")
     elif broken:
         status = "broken"
         title = "模组与当前 CS2 版本不兼容"
@@ -2557,6 +2633,8 @@ def compat_report(state: dict, paths: dict) -> dict:
         "runtime": runtime,
         "runtimeOk": runtime_ok,
         "botHider": hider,
+        "botHiderVersion": hider_ver,
+        "minBotHider": HIDER_MIN_VERSION,
         "suspended": bool(guard.get("suspended")),
         "brokenAt": guard.get("at", ""),
         "lastLaunch": guard.get("lastLaunch", ""),
@@ -2569,6 +2647,11 @@ def compat_report(state: dict, paths: dict) -> dict:
 # --------------------------------------------------------------------------
 
 _guard_running = False
+
+# 连续几次「同一处崩溃」才认定模组真的坏了。1 次太武断：
+# 显存 / 覆盖层 / 地图导致的偶发崩溃也会被算进去，而隔离一次就会让用户
+# 换不了肤、bot 退回原版名字，代价远大于再启动一次。
+CRASH_STRIKES = 2
 
 
 def _cs2_running() -> bool:
@@ -2624,17 +2707,31 @@ def _crash_since(when: float) -> dict:
 
 
 def suspend_mods(state: dict, paths: dict, reason: str = "") -> dict:
-    """把 metamod 挂载摘掉（模组文件全部保留），让游戏回到能启动的原版状态。"""
+    """摘掉 metamod 挂载，但**保留 overrides/botprofile.vpk**。
+
+    以前这里用的是「在线原版」模板，连 botprofile 覆盖一起摘掉，结果隔离之后
+    bot 立刻退回原版的「机器人 1/2/3」和默认头像 —— 用户看到的就是
+    「换肤和强化人机都没了、名字变成机器人」。现在保留 vpk 覆盖，
+    即使插件全停，bot 的强度、名字来源仍然是模组那份。
+    """
     csgo = paths.get("csgo")
     if not csgo:
         raise RuntimeError("没有找到 CS2 安装目录")
     target = csgo / "gameinfo.gi"
     try:
-        text = gameinfo_text("online")
+        text = gameinfo_text("boost")
     except Exception:
-        text = read_text(BACKUP_DIR / "gameinfo.original.gi")
+        text = ""
     if not text or "addons/metamod" in text:
-        raise RuntimeError("找不到不含 metamod 的官方 gameinfo 模板，请用 Steam「验证文件完整性」修复")
+        # 兜底：直接按行删掉 metamod 挂载，别退回到连 overrides 一起丢的在线模板
+        try:
+            current = read_text(target)
+            text = re.sub(r"[ \t]*Game[ \t]+csgo/addons/metamod[ \t]*\r?\n(?:[ \t]*\r?\n)?",
+                          "", current, flags=re.I)
+        except Exception:  # noqa: BLE001
+            text = ""
+    if not text:
+        raise RuntimeError("找不到可用的 gameinfo 模板，请用 Steam「验证文件完整性」修复")
     newline = "\n"
     try:
         if "\r\n" in target.read_bytes().decode("utf-8", "ignore"):
@@ -2649,7 +2746,11 @@ def suspend_mods(state: dict, paths: dict, reason: str = "") -> dict:
     guard["suspendedAt"] = time.strftime("%Y-%m-%d %H:%M:%S")
     if reason:
         guard["note"] = reason
-    log(state, "已临时摘掉模组挂载（模组文件都还在，可一键装回），现在按原版启动")
+    # 隔离状态下按「免插件强化」跑：cfg 不再写插件专属 cvar，botprofile 覆盖照旧生效
+    if state.get("mode") in ("offline", "skin"):
+        state["mode"] = "boost"
+    log(state, "已摘掉插件挂载（文件都还在，可一键装回）：现在按「免插件强化」启动，"
+               "bot 难度 / 名字不受影响，只有换肤和插件级 AI 暂停")
     return {"suspended": True}
 
 
@@ -2698,7 +2799,12 @@ def _guard_loop(since: float) -> None:
         if alive:
             with _lock:
                 state = load_state()
-                state.setdefault("guard", {})["lastLaunch"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                guard = state.setdefault("guard", {})
+                guard["lastLaunch"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                # 熬过去了就清零：崩溃计数只认「连续」
+                guard["strikes"] = 0
+                guard["broken"] = False
+                guard.pop("sig", None)
                 save_state(state)
             return
         crash = _crash_since(since)
@@ -2709,6 +2815,8 @@ def _guard_loop(since: float) -> None:
                 # 正常退出（进菜单后自己关掉）或者事件日志没记录：不改判定
                 save_state(state)
                 return
+            sig = "|".join([crash.get("module", ""), crash.get("code", ""), crash.get("offset", "")])
+            strikes = int(guard.get("strikes") or 0) + 1 if guard.get("sig") == sig else 1
             guard.update({
                 "broken": True,
                 "at": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -2716,15 +2824,23 @@ def _guard_loop(since: float) -> None:
                 "offset": crash.get("offset", ""),
                 "code": crash.get("code", ""),
                 "lastLaunch": "崩溃",
+                "sig": sig,
+                "strikes": strikes,
             })
-            log(state, "CS2 启动崩溃：" + (guard["module"] or "未知模块")
-                + " " + (guard["code"] or "") + " " + (guard["offset"] or "")
-                + " → 当前游戏版本与模组不兼容", "error")
+            where = (guard["module"] or "未知模块") + " " + (guard["code"] or "") + " " + (guard["offset"] or "")
+            if strikes < CRASH_STRIKES and not guard.get("suspended"):
+                # 第一次崩先不动模组：偶发崩溃（Steam 覆盖层、显存、地图）很常见，
+                # 一崩就永久摘掉插件，用户就变成「换不了肤、bot 变回机器人」。
+                log(state, f"CS2 启动崩溃（第 {strikes} 次）：{where} → 先保留模组，"
+                           f"再点一次启动；连续 {CRASH_STRIKES} 次崩在同一处才会自动降级", "error")
+                save_state(state)
+                return
+            log(state, f"CS2 连续崩溃（{strikes} 次）：{where} → 自动降级到「免插件强化」保底", "error")
             if not guard.get("suspended"):
                 try:
-                    suspend_mods(state, resolve_paths(state), reason="启动崩溃后自动隔离")
+                    suspend_mods(state, resolve_paths(state), reason="连续启动崩溃后自动降级")
                 except Exception as exc:  # noqa: BLE001
-                    log(state, f"自动隔离模组失败：{exc}", "error")
+                    log(state, f"自动降级失败：{exc}", "error")
             save_state(state)
     finally:
         _guard_running = False
@@ -3204,13 +3320,24 @@ def persist_status(force: bool = False) -> dict:
 
 
 def _lnk_target(lnk: Path) -> str:
-    """从 .lnk 里捞出目标 exe 路径（不依赖 COM，按 UTF-16 字符串扫）。"""
+    """从 .lnk 里捞出目标 exe 路径（不依赖 COM）。
+
+    .lnk 里的字符串按"能不能用 ANSI 表示"决定存法：纯 ASCII 路径是单字节存，
+    带中文的才是 UTF-16。只按 UTF-16 解会读不到前者，等于把这个检查废掉。
+    """
     try:
         data = lnk.read_bytes()
     except OSError:
         return ""
-    text = data.decode("utf-16-le", errors="ignore")
-    found = re.findall(r"[A-Za-z]:\\[^\x00-\x1f\"<>|*?]{3,220}\.exe", text)
+    found: list[str] = []
+    for enc in ("utf-16-le", "mbcs", "latin-1"):
+        try:
+            text = data.decode(enc, errors="ignore")
+        except LookupError:
+            continue
+        found = re.findall(r"[A-Za-z]:\\[^\x00-\x1f\"<>|*?]{3,220}\.exe", text)
+        if found:
+            break
     return found[-1] if found else ""
 
 
@@ -3231,8 +3358,9 @@ def _refresh_launch_link(state: dict) -> None:
                 log(state, f"开机自启已指向当前版本：{Path(cur).name}")
                 state["launchFixFor"] = cur
             except Exception as exc:  # noqa: BLE001
-                log(state, f"更新开机自启失败（不影响使用）：{exc}", "error")
-                state["launchFixFor"] = cur  # 同一个版本只试一次，别每次启动都刷错误
+                # 不记 launchFixFor：下次启动再试。曾经在这里记了，结果一次写失败
+                # （快捷方式被占用）就把自启永久留在已删除的旧 exe 上。
+                log(state, f"更新开机自启失败（不影响使用，下次启动重试）：{exc}", "error")
     state["launchExe"] = cur
 
 

@@ -1,4 +1,4 @@
-# CS2 WORKBENCH v2.3.2
+# CS2 WORKBENCH v2.4.1
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
@@ -6,7 +6,17 @@
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
 - 界面：原生 HTML/CSS/JS，Windows 11 Fluent 风格（Mica 分层、8px 圆角、Segoe UI Variable、跟随系统明暗）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v2.3.2**（程序名就是 `CS2 Workbench v2.3.2.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v2.4.1**（程序名就是 `CS2 Workbench v2.4.1.exe`，界面左上角与底部命令栏同步显示）
+
+### v2.4.1 改了什么（换肤 / 强化人机恢复，bot 名字与头像回到真人）
+
+| 改动 | 说明 |
+| --- | --- |
+| **找到真正的崩溃源** | `BotHider 0.7.1` 在 CS2 1.42 上进图约 20 秒必崩（`tier0.dll+0xbc62c` / `counterstrikesharp.dll+0x2a896`）。它是给 bot 换真人名字与 SteamID 的插件，崩了之后工作台就把整套插件当"不兼容"隔离，换肤、强化人机、bot 名字全跟着没了 |
+| **BotHider 升到 0.7.2** | 上游 2026-11-24 修的正是这个进图崩溃。安装 / 自检 / 一键修复都会读 dll 里的版本号，低于 `0.7.2` 就升级并把 `.disabled` / `.off` 改回启用 —— bot 的名字、头像、计分板徽章重新和真人一致 |
+| **崩溃守卫不再一崩就隔离** | 第 1 次崩溃只记日志、保留模组，提示再启动一次；连续 2 次崩在同一模块同一偏移才降级；成功进图（活过 150 秒）计数清零 |
+| **降级也不丢 botprofile** | 隔离用的模板保留 `csgo/overrides/botprofile.vpk`，只摘 `addons/metamod`。就算真降级，bot 的难度与名字来源仍在，只是没有换肤与插件级 AI |
+| **兼容面板新增「真人身份」** | 显示 BotHider 版本，缺失或过旧时亮黄并给出「更新换肤与插件」入口 |
 
 ### v2.3.2 改了什么（基线退回 v2.1.1 + 一键升级 / 回退）
 
@@ -74,7 +84,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 | --- | --- | --- |
 | **进游戏人机还是原版，一点没强化** | 写 cfg 时把 `exec xxx` 和后面的中文注释拼在了同一行（`exec my_bot_normal  // 机器人预设：…`），Source 引擎把整行当成注释，**所有机器人预设一条都没执行** | ① `exec` 单独成行、注释另起一行；② **预设内容直接内联进 `wb_match.cfg` / `gamemode_*_server.cfg`**（`preset_inline_lines()`），就算 exec 没跑，`bot_difficulty 5` / `custom_bot_difficulty 5` 也一定生效；③ 补 `sv_compute_per_bot_difficulty 1` |
 | **换肤插件加载不上** | 装的是 CounterStrikeSharp 1.0.380，只支持到 CS2 1.41 | 升级到官方 **1.0.381**（2026-11-24 发布，`temporarily patch s2sdk`，为 1.42.0.1 适配），InventorySimulator 恢复加载 |
-| **完整模组一启动就崩（20~30 秒）** | `BotHider` 与 1.0.381 的 s2sdk 内存布局冲突，`tier0.dll+0xbc62c` | 自动把 `BotHider.vdf`→`.disabled`、`BotHiderImpl`→`.off`，其它插件（BotController / BotVision / InventorySimulator 等）保留 |
+| **完整模组一启动就崩（20~30 秒）** | `BotHider 0.7.1` 在 CS2 1.42 上必崩，`tier0.dll+0xbc62c` / `counterstrikesharp.dll+0x2a896` | v2.4.1 起自动升级到 `0.7.2` 并保持启用；升级后不再崩，bot 名字/头像照常是真人的 |
 | 装完插件后不知道到底适配没适配 | 兼容性判断只看日期 | 新增 `compat_report()`：直接读 CSSharp 的 `version.json` 比对 `>= 1.0.381`，标出「已适配 / 待适配」，并新增 **`/api/plugins/repair` 一键修复** |
 
 ### 仍然保留的能力
@@ -98,7 +108,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 ## 一、启动
 
-双击 **`CS2 Workbench v2.3.2.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
+双击 **`CS2 Workbench v2.4.1.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
 > 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
 - 单文件，不需要装 Python；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
@@ -124,7 +134,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 不用 `schtasks` / 计划任务，不用管理员权限，也不会往系统里塞服务。判断是否真的独立了：
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.3.2.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.4.1.exe'" |
   Select-Object ProcessId, ParentProcessId
 # 第一层父进程应该是 explorer.exe
 ```
@@ -218,7 +228,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 | `plugins/` 里少了机器人插件，或插件被挪进 `plugins_off/` | 挪回来 / 从包里补齐 |
 | `overrides/botprofile.vpk` 与所选难度不一致或丢失 | 重新复制对应难度 |
 | CounterStrikeSharp 版本低于模组要求（当前要求 `>= 1.0.381`） | 从模组包重新部署 1.0.381 核心；部署页给「一键修复」 |
-| 已知会崩的插件还在生效（`BotHider`） | 自动改名成 `.disabled` / `.off`，其余插件照常加载 |
+| `BotHider` 还是旧版（< 0.7.2） | 自动升级到 0.7.2 并保持启用（旧版进图必崩，会把整包插件带下去） |
 
 所以**关掉 exe、重开 exe，不会再出现「皮肤没了、bot 变回原版」**——开机那一下就会把上面四项补齐，日志里会写「环境自检已修复：…」。
 
@@ -330,7 +340,9 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 **v1.0.3 的额外处理（针对 1.42.0.1 + CSSharp 1.0.381）**
 
-- 二进制插件里只有 `BotHider`（负责让机器人不出现在计分板）与 1.0.381 的 s2sdk 冲突，稳定复现：进图后约 24 秒 `tier0.dll+0xbc62c`、`0xc0000005`。工作台现在**自动把它禁用**（`addons/metamod/BotHider.vdf` → `.disabled`，`plugins/BotHiderImpl` → `.off`），代价只是机器人会显示在计分板上，其余功能全在
+- `BotHider` 才是那个会崩的：它是给 bot 换真人名字 / SteamID / 头像与计分板徽章的插件，`0.7.1` 在 CS2 1.42（2026-11-23 之后）上稳定复现：进图后 16~24 秒崩在 `tier0.dll+0xbc62c`（`0xc0000005`），有时记成 `counterstrikesharp.dll+0x2a896`（`0xc0000409`）
+- v2.4.1 起换成 `0.7.2`（上游专门修这个进图崩溃的版本），安装 / 自检 / 一键修复会自动升级并保持启用；实测同一套插件连跑 5 分钟（进图、bot 交战）不再崩
+- 之前的做法是把它禁用（`BotHider.vdf` → `.disabled`、`BotHiderImpl` → `.off`），代价是 bot 名字退回「机器人 1/2/3」、头像变默认图标 —— 这正是 v2.4.1 要修的现象
 - `BotController` + `BotVision` + `BotAimImprover` + `Smarter-Bot` + `InventorySimulator` 保留，实测连续跑 85~100 秒无崩溃，日志里能看到 10 个插件全部加载
 - 你的 `CS2BotImprover` 原包不会被改坏：禁用动作只动 `game/csgo/addons/` 里的副本
 
@@ -349,7 +361,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v2.3.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+├─ CS2 Workbench v2.4.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
 ├─ server.py              本地服务端（标准库，无依赖）
 ├─ state.json             运行状态（模式、难度、对局参数、库存模型、官网缓存）
@@ -375,8 +387,8 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v2.3.2`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.3.2.exe`），改回原名或直接用都能跑
+- 每个版本一个 tag（`v1.0.1` … `v2.4.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.4.1.exe`），改回原名或直接用都能跑
 - 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」；点「升级 / 回退并安装」会直接下载 exe、替换自身并重启，不用手动拷文件
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：

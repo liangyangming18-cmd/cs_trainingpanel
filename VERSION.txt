@@ -1,64 +1,64 @@
 CS2 WORKBENCH
-版本: v2.3.2
-程序名: CS2 Workbench v2.3.2.exe
-构建: 2026-12-02（基线回到 v2.1.1，新增一键升级 / 回退）
+版本: v2.4.1
+程序名: CS2 Workbench v2.4.1.exe
+构建: 2026-12-05（修复换肤 / 强化人机失效；bot 名字与头像回到真人）
 
-这版做了两件事：功能基线退回 v2.1.1（工作台不再回写 CS2BotImprover），
-并在「设置 → 历史版本 / 回退」里加了直接升级 / 回退并安装。
-
-
-1) 为什么退回 v2.1.1
-   v2.2.1 把对局页改成「只读镜像」，等于把面板废掉了；v2.2.2 把面板整个内嵌，
-   又开始回写模组包的 cfg / gamemode / botprofile.vpk。两次都偏离了原来那句分工：
-   工作台只负责生成启动参数，模组包归 CS2BotImprover 自己的 Panel.exe 管。
-   所以这次把服务器端与前端整体退到 v2.1.1 的状态：
-   - 对局页照旧能改、能存，但只写工作台自己的
-     game/csgo/cfg/wb_match.cfg 与 gamemode_<模式>_server.cfg
-   - 不碰 D:\Klay\Downloads\CS2BotImprover 里的任何文件
-   - 模组包仍是 v1.4.10 / Metamod 2.0.0.1494 / CSS 1.0.381 / 换肤 3.8.3
-     （这四样由 v2.1.1 的部署与修复流程保证，没有回退）
-
-2) 新增：设置 → 历史版本 / 回退 里直接安装
-   以前列表里只有「下载」，要自己去下载目录找文件、退出工作台、手动覆盖。
-   现在每个版本后面直接是「升级并安装 / 回退并安装 / 重新安装」：
-
-   点一下 →
-     ① 后台从 GitHub Release 取这个版本的 exe（断点续传 + 失败重试 4 次）
-     ② 校验（MZ 文件头 + 字节数与 Release 记录一致）
-     ③ 把当前的 exe 改名让位（*.old.exe），新文件就位
-     ④ 拉起重启，老进程等新进程接管端口后退出
-     ⑤ 新实例启动时清掉 *.old.exe 与 updates/ 里的安装包
-
-   界面上有下载进度条（已下载 / 总大小）、阶段提示（下载 → 校验 → 替换 → 启动），
-   换完页面自动刷新到新版本；失败会停在错误状态并说明原因，原始程序没有被破坏。
-
-3) 这个安装器只做三件保守的事
-   - 只认自己仓库（liangyangming18-cmd/cs_trainingpanel）的 Release 附件
-   - 只装 .exe，且要求 > 5 MB、有 MZ 头
-   - 只动工作台自己的程序文件；state.json / ledger.json / 库存 / 模组包都不碰
-   如果开机自启是指向旧文件名的快捷方式，新版本启动时会自动把快捷方式改指过去。
+这版修的是「换不了肤、强化人机没感觉、bot 变成机器人 1/2/3」这一串问题，
+根因只有一个：BotHider 原生插件在 CS2 1.42 上会在进图 20 秒左右崩溃，
+工作台随即把整套插件判成"不兼容"隔离掉，换肤和强化人机跟着一起失效。
 
 
-实测（单文件 exe）
-  - 「重新安装」同名分支：先把运行中的 exe 改名让位、再落新文件，成功
-  - 「回退并安装」v2.2.2：下载 84,296,840 B → 校验 → 跨版本替换（旧包改名
-    *.old.exe）→ 接管启动，目录里只剩新版本
-  - 下载通道：github.com 的网页/git 端口被代理挡住（502）时，自动改走
-    API 资产地址，84,300,177 B 整包拉完且与本地构建哈希一致
-  - 源码模式（python server.py）下点安装会被拦截，提示去 Release 手动下载
+1) 根因：一次崩溃，全盘失效
+   - BotHider 负责把 bot 的 persona name / SteamID 换成 bot_info.json 里的真选手，
+     客户端按 SteamID 去拿头像 —— 也就是「头像和名字和真人一致」这件事本身。
+   - 它自带的 0.7.1 版本在 2026-11-23 之后的 CS2 上必崩：
+     cs2.exe 0xc0000005 / 0xc0000409，崩在 tier0.dll+0xbc62c 或
+     counterstrikesharp.dll+0x2a896，每次都在进图后 20 秒上下。
+   - 旧版工作台看到崩溃就 suspend_mods：把 gameinfo.gi 换成「在线原版」模板，
+     连 csgo/overrides/botprofile.vpk 一起摘掉。于是：
+       · 换肤插件不加载 → 没皮肤
+       · 强化 AI 插件不加载 → 人机是原版水平
+       · botprofile 覆盖也没了 → bot 名字退回「机器人 1/2/3」、头像默认图标
+     而且这个隔离会一直留着，之后每次点启动都是原版，用户看到的正是"什么都没了"。
+
+2) 修法
+   a. BotHider 升级到 0.7.2（上游 2026-11-24 就是修这个"进图崩溃"的版本），
+      装完 / 自检 / 修复插件时自动比对 dll 里的版本号并升级、改回启用状态。
+      实测：同一套插件 + 0.7.2 连跑 5 分钟（进图、bot 交战）不再崩。
+   b. 崩溃隔离不再"一次就判死刑"：
+      第一次崩溃只记日志、保留模组，提示再启动一次；
+      连续 2 次崩在同一模块同一偏移才降级。
+      成功进图（活过 150 秒）会把计数清零。
+   c. 降级也不再摘 botprofile：隔离时用的模板保留 csgo/overrides/botprofile.vpk，
+      只是不挂 metamod。即使真降级，bot 的难度、名字来源仍是模组那份，
+      不会再退回「机器人 xxx」，只有换肤和插件级 AI 暂停。
+   d. 「仅换肤」模式的自检不会再把你刻意停用的机器人插件搬回来。
+
+3) 界面
+   - 兼容性面板新增「真人身份 x.y.z」一项，BotHider 缺失或低于 0.7.2 会亮黄并给出
+     「更新换肤与插件」入口，不再把"残留 BotHider"当成坏事。
+   - 版本号统一显示 v2.4.1（标题 / 侧栏 / 设置页 / 关于）。
+
+实测（RTX 机器，CS2 1.42.0.1 / build 27045800）
+  - 插件组合逐组验证：InventorySimulator 单独、+BotAI/BotBuy/BotState/BotControllerImpl、
+    +BotRandomizer、+BotAimImprover、全量，各自存活 2~5 分钟无崩溃
+  - BotHider 0.7.1 + 全量插件：16~19 秒必崩（tier0.dll+0xbc62c）
+  - BotHider 0.7.2 + 全量插件：连续 5 分钟、bot 正常交战，无崩溃
+  - 隔离逻辑：suspend 后 gameinfo 仍有 overrides/botprofile.vpk、无 addons/metamod，
+    模式自动落到「免插件强化」，cfg 里不再写插件专属 cvar
 
 仓库
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.3.2   源码即该 tag 下的提交
+  tag: v2.4.1   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.3.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+  CS2 Workbench v2.4.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
   server.py / web/ / tools/  源码
   README.md                  完整说明
   tools/publish.py           一条命令打包 + 发布
 
 已知限制
   - 窗口依赖 WebView2 运行时（Win11 预装；Win10 若缺失会自动退回浏览器）
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.3.2.exe
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.4.1.exe
   - 自动安装需要能写工作台目录；放在 Program Files 时会装到 %LOCALAPPDATA%
   - CS2 每次大更新后仍建议点一次「更新换肤与插件」，让运行时跟着游戏走
