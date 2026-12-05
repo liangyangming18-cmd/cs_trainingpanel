@@ -4693,6 +4693,11 @@ def main() -> None:
     server_thread.start()
 
     if background:
+        # 后台常驻也要自检：桌面快捷方式直接开局时，没人会点开窗口去修挂载
+        try:
+            startup_check()
+        except Exception:  # noqa: BLE001
+            pass
         print("=" * 56)
         print(f"  CS2 工作台 v{APP_VERSION} 已在后台运行（不显示窗口）")
         print(f"  库存接口 http://127.0.0.1:{port}/api/equipped/v5/<steamid>.json")
