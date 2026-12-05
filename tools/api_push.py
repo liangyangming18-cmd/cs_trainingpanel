@@ -47,7 +47,13 @@ def main() -> int:
 
     tree_items = []
     for path in files:
-        data = (ROOT / path).read_bytes()
+        target = ROOT / path
+        if not target.exists():
+            # 删除的文件：tree 里把 sha 置空，Git 会按删除处理
+            tree_items.append({"path": path, "mode": "100644", "type": "blob", "sha": None})
+            print("  delete", path)
+            continue
+        data = target.read_bytes()
         blob = ru.request("POST", f"{ru.API}/repos/{ru.REPO}/git/blobs", token,
                           json.dumps({"content": base64.b64encode(data).decode("ascii"),
                                       "encoding": "base64"}).encode())
