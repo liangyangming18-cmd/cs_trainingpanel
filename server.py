@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -33,7 +34,6 @@ from pathlib import Path
 FROZEN = bool(getattr(sys, "frozen", False))
 RES_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 APP_DIR = Path(sys.executable).resolve().parent if FROZEN else Path(__file__).resolve().parent
-WEB_DIR = RES_DIR / "web"
 DATA_DIR = RES_DIR / "data"
 
 # 窗口版 exe 没有控制台，print 在 stdout 为 None 时会炸
@@ -52,11 +52,11 @@ if sys.stdout is None or sys.stderr is None:
 
 CS2_DIRNAME = "Counter-Strike Global Offensive"
 
-# 命令行开关：计划任务用「--takeover --no-browser」接管已有实例并静默运行
+# 命令行开关：--background / --no-window = 不显示窗口（常驻模式）
 _ARGS = [a.lower() for a in sys.argv[1:]]
 TAKEOVER = "--takeover" in _ARGS
-if "--no-browser" in _ARGS:
-    os.environ["WB_NO_BROWSER"] = "1"
+if "--no-browser" in _ARGS or "--background" in _ARGS:
+    os.environ["WB_NO_WINDOW"] = "1"
 
 # 「升级 / 回退」拉起的新实例：先等老进程退出，再接管端口
 HANDOFF_PID = 0
@@ -493,6 +493,47 @@ def plugin_version(deps: Path) -> str:
     return match.group(1) if match else ""
 
 
+def plugin_runtime(csgo: Path | None) -> dict:
+    """读 CounterStrikeSharp 的运行日志：上一次进游戏到底加载了哪些插件。
+
+    文件全绿不代表插件真的被加载 —— 挂载顺序错了、Metamod 没遮蔽官方 server.dll 时，
+    自检也全绿但一个插件都不加载。这份日志是唯一能从磁盘上看到的「实际生效」证据。
+    """
+    empty = {"at": "", "loaded": 0, "plugins": [], "invsim": False, "hider": False, "file": "", "error": ""}
+    if not csgo:
+        return empty
+    logs = csgo / "addons" / "counterstrikesharp" / "logs"
+    if not logs.is_dir():
+        return empty
+    cands = sorted((p for p in logs.glob("log-all*.txt") if p.is_file()),
+                   key=lambda p: p.stat().st_mtime, reverse=True)
+    if not cands:
+        return empty
+    path = cands[0]
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return empty
+    loaded: list[str] = []
+    at = ""
+    error = ""
+    for line in text.splitlines():
+        stamp = line[:19]
+        if re.match(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}", stamp):
+            at = stamp
+        found = re.search(r"Finished loading plugin (.+)$", line)
+        if found:
+            name = found.group(1).strip()
+            if name not in loaded:
+                loaded.append(name)
+        if "Failed to load" in line or "Unhandled exception" in line:
+            error = line.strip()[-160:]
+    invsim = any("InventorySimulator" in n for n in loaded)
+    hider = any("BotHider" in n for n in loaded)
+    return {"at": at, "loaded": len(loaded), "plugins": loaded, "invsim": invsim,
+            "hider": hider, "file": path.name, "error": error}
+
+
 def health(state: dict, paths: dict) -> dict:
     csgo: Path | None = paths["csgo"]
     result = {
@@ -567,6 +608,8 @@ def health(state: dict, paths: dict) -> dict:
         raw_gi = b""
     official_gi, gi_src = gameinfo_official(csgo)
     result["gameinfoClean"] = gameinfo_is_clean(raw_gi)
+    result["gameinfoOrderOk"] = gameinfo_mount_order_ok(
+        raw_gi.decode("utf-8", "ignore") if raw_gi else "")
     result["gameinfoExact"] = bool(official_gi) and raw_gi == official_gi \
         and gameinfo_source_trusted(gi_src)
     result["gameinfoSource"] = gi_src
@@ -592,6 +635,7 @@ def health(state: dict, paths: dict) -> dict:
         payload["tWeapons"] or payload["ctWeapons"] or payload["knives"] or payload["gloves"])
     result["cfg"] = (csgo / "cfg" / "wb_match.cfg").exists()
     result["skinSource"] = state.get("skinSource", "site")
+    result["runtime"] = plugin_runtime(csgo)
     result["ledger"] = ledger_summary(csgo)
     result["clean"] = verify_clean(paths)
     return result
@@ -1597,22 +1641,85 @@ def _gameinfo_nl(text: str) -> str:
     return "\r\n" if "\r\n" in text else "\n"
 
 
-def gameinfo_add_item(text: str, item: str) -> str:
-    """在 SearchPaths 里补一条 Game 挂载，保留原文件的换行风格。"""
-    if item in text:
+def _gameinfo_csgo_anchor(lines: list[str]) -> int | None:
+    """`Game csgo` 那一行的下标（SearchPaths 里官方本体那一行）。"""
+    for i, line in enumerate(lines):
+        tokens = line.replace("\t", " ").split()
+        if len(tokens) == 2 and tokens[0] == "Game" and tokens[1] == "csgo":
+            return i
+    return None
+
+
+def gameinfo_mount_order_ok(text: str) -> bool:
+    """两条挂载行必须在 `Game csgo` **之前**，否则 Metamod 等于没装。
+
+    引擎解析 `bin/win64/server.dll` 是按 SearchPaths 顺序找的：`Game csgo`
+    排在前面就命中官方那个 34MB 的 server.dll，Metamod 的 loader 永远遮蔽不上，
+    于是 addons 里的插件（换肤、强化 AI、真人身份）一个都不加载 ——
+    游戏照常能玩，但就是「没皮肤、人机没变强」。
+    v2.4.2 把两行插在 `Game core` 后面，正好踩了这个坑（v2.5.1 修正）。
+    """
+    if not text:
+        return False
+    nl = _gameinfo_nl(text)
+    lines = text.split(nl)
+    anchor = _gameinfo_csgo_anchor(lines)
+    if anchor is None:
+        return False
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("Game") and any(item in stripped for item in GAMEINFO_MOD_ITEMS):
+            if i > anchor:
+                return False
+    return True
+
+
+def gameinfo_add_items(text: str, items) -> str:
+    """补挂载行：插在 `Game csgo` 前面，和模组自带模板的顺序一致。
+
+    位置比「有没有」更要紧：写在 `Game csgo` 后面时，文件看着完全正确、
+    自检也全绿，但进游戏一个插件都不加载。
+    """
+    missing = [item for item in items if item not in text]
+    if not missing:
         return text
     nl = _gameinfo_nl(text)
     lines = text.split(nl)
-    anchor = None
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("Game") and "core" in stripped:
-            anchor = i
-            break
+    anchor = _gameinfo_csgo_anchor(lines)
+    if anchor is None:
+        # 没有 `Game csgo`（异常/精简过的文件）：退回 `Game core` 后面兜底
+        for i, line in enumerate(lines):
+            stripped = line.strip()
+            if stripped.startswith("Game") and "core" in stripped:
+                anchor = i + 1
+                break
     if anchor is None:
         return text
-    lines.insert(anchor + 1, f"\t\t\tGame\t{item}")
+    lines[anchor:anchor] = [f"\t\t\tGame\t{item}" for item in missing]
     return nl.join(lines)
+
+
+def gameinfo_reorder_mounts(text: str, items) -> str:
+    """把已有的挂载行挪到 `Game csgo` 前面，其余字节原样保留。"""
+    nl = _gameinfo_nl(text)
+    lines = text.split(nl)
+    existing = [item for item in items
+                if any(item in line and line.strip().startswith("Game") for line in lines)]
+    if not existing:
+        return text
+    kept = [line for line in lines
+            if not (line.strip().startswith("Game")
+                    and any(item in line for item in GAMEINFO_MOD_ITEMS))]
+    anchor = _gameinfo_csgo_anchor(kept)
+    if anchor is None:
+        return text
+    kept[anchor:anchor] = [f"\t\t\tGame\t{item}" for item in existing]
+    return nl.join(kept)
+
+
+def gameinfo_add_item(text: str, item: str) -> str:
+    """在 SearchPaths 里补一条 Game 挂载，保留原文件的换行风格。"""
+    return gameinfo_add_items(text, (item,))
 
 
 def gameinfo_drop_item(text: str, item: str) -> str:
@@ -1647,9 +1754,8 @@ def gameinfo_text(kind: str, csgo: Path | None = None) -> str:
             raise RuntimeError("找不到 gameinfo.gi 原件，也无法读取模组模板（请用 Steam 校验游戏文件）")
     for item in GAMEINFO_MOD_ITEMS:
         text = gameinfo_drop_item(text, item)
-    for item in wants:
-        text = gameinfo_add_item(text, item)
-    return text
+    # 一次插入整块：顺序固定为 overrides → metamod，且都在 `Game csgo` 之前
+    return gameinfo_add_items(text, wants)
 
 
 def set_plugins_enabled(state: dict, paths: dict, enabled: bool) -> None:
@@ -2182,10 +2288,13 @@ def _ensure_gameinfo(state: dict, paths: dict, ledger: Ledger, fixed: list, miss
     has_meta = "csgo/addons/metamod" in text
     if kind in ("withbots", "skin"):
         need = not has_meta or (kind == "withbots" and "csgo/overrides/botprofile.vpk" not in text)
-        if need:
+        # 位置也要对：挂在 `Game csgo` 后面时引擎先加载官方 server.dll，
+        # Metamod 的 loader 遮蔽不上，插件一个都不加载（换肤 / 强化 AI 全失效）
+        misplaced = has_meta and not gameinfo_mount_order_ok(text)
+        if need or misplaced:
             try:
                 ledger.put_bytes(target, gameinfo_text(kind, csgo).encode("utf-8"))
-                fixed.append("gameinfo 恢复模组挂载")
+                fixed.append("gameinfo 恢复模组挂载" if need else "gameinfo 挂载位置修正（Metamod 才能加载）")
             except Exception as exc:  # noqa: BLE001
                 missing.append(f"gameinfo 模板（{exc}）")
     elif kind == "online" and has_meta:
@@ -2646,7 +2755,7 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.4.2"
+APP_VERSION = "2.5.1"
 
 # CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
 #   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；
@@ -2807,6 +2916,8 @@ def gameinfo_mounts(csgo: Path | None) -> dict:
         "exists": bool(text),
         "metamod": "csgo/addons/metamod" in text,
         "botprofile": "csgo/overrides/botprofile.vpk" in text,
+        # 位置对不对：写在 `Game csgo` 后面等于没挂（引擎先加载官方 server.dll）
+        "orderOk": gameinfo_mount_order_ok(text) if text else False,
     }
 
 
@@ -2814,30 +2925,38 @@ def ensure_gameinfo_mounts(csgo: Path, ledger: "Ledger | None" = None,
                            with_botprofile: bool = True) -> list[str]:
     """CS2 每次大更新都会把 gameinfo.gi 换回官方版，这里把挂载点补回去。
 
-    返回补上的条目。没有挂载点 = Metamod 根本不加载 = 换肤和插件强化全部失效。
+    返回补上的条目。没有挂载点 = Metamod 根本不加载 = 换肤和插件强化全部失效；
+    有挂载但顺序不对（排在 `Game csgo` 之后）同样等于没挂，所以这里两种都修。
     """
     path = csgo / "gameinfo.gi"
     if not path.exists():
         return []
     try:
-        text = path.read_text(encoding="utf-8", errors="ignore")
+        # 必须按字节读：read_text 会把 CRLF 归一成 LF，写回去和 Valve 原件就不是一个哈希了
+        text = path.read_bytes().decode("utf-8", "ignore")
     except OSError:
         return []
     wanted = ["csgo/addons/metamod"]
     if with_botprofile:
         wanted.insert(0, "csgo/overrides/botprofile.vpk")
-    if all(item in text for item in wanted):
+    present = all(item in text for item in wanted)
+    if present and gameinfo_mount_order_ok(text):
         return []
 
-    new_text = text
-    added = []
-    for item in wanted:
-        if item in new_text:
-            continue
-        patched = gameinfo_add_item(new_text, item)
-        if patched != new_text:
-            new_text = patched
-            added.append(item)
+    added = [item for item in wanted if item not in text]
+    if present:
+        # 挂载都在、只是位置错：原地挪到 `Game csgo` 前面，其余字节不动
+        new_text = gameinfo_reorder_mounts(text, wanted)
+        added = ["挂载顺序修正"] if new_text != text else []
+    else:
+        new_text = text
+        for item in wanted:
+            if item in new_text:
+                continue
+            patched = gameinfo_add_item(new_text, item)
+            if patched != new_text:
+                new_text = patched
+                added.append(item)
     if not added:
         return []
     # 按字节写回：这个文件会被 VAC 校验哈希，换行风格不能变（\r\n → \n 也会失配）
@@ -2920,6 +3039,12 @@ def compat_report(state: dict, paths: dict) -> dict:
         title = "Metamod 挂载点被游戏更新冲掉了"
         detail = ("gameinfo.gi 里已经没有 csgo/addons/metamod，Metamod 根本不会加载，"
                   "换肤和插件级强化全部失效。点「更新换肤与插件」补回挂载点。")
+    elif not mounts.get("orderOk", True):
+        status = "broken"
+        title = "Metamod 挂载位置不对（插件不会加载）"
+        detail = ("两条挂载写在了 `Game csgo` 后面：引擎会先加载官方 server.dll，"
+                  "Metamod 遮蔽不上，换肤、强化 AI、真人身份全部不生效。"
+                  "点「更新换肤与插件」修正挂载顺序。")
     elif adapted and not mm_ok:
         status = "stale"
         title = f"Metamod 需要升到 {MIN_MM_VERSION}"
@@ -3053,6 +3178,32 @@ def _crash_since(when: float) -> dict:
     }
 
 
+def _guard_shutdown_evidence(csgo: Path | None, since: float) -> bool:
+    """从 CSSharp 原生日志里找「本次运行的 Shutdown 记录」。
+
+    日志行形如 `[15:55:46.813] [info] CSSharp: CGameSystem::Shutdown`，
+    出现在引擎开始关闭之后。有它 = 崩溃发生在退出阶段，不算启动崩溃。
+    """
+    if not csgo:
+        return False
+    log_path = csgo.parent / "bin" / "win64" / "counterstrikesharp.log"
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+    if "CGameSystem::Shutdown" not in text:
+        return False
+    since_sec = time.localtime(since)
+    since_clock = since_sec.tm_hour * 3600 + since_sec.tm_min * 60 + since_sec.tm_sec
+    for found in re.finditer(r"\[(\d{2}):(\d{2}):(\d{2})\.\d+\] \[info\] CSSharp: CGameSystem::Shutdown",
+                             text):
+        clock = int(found.group(1)) * 3600 + int(found.group(2)) * 60 + int(found.group(3))
+        # 跨零点：日志时间比启动时间小很多也算「之后」
+        if clock >= since_clock - 5 or since_clock - clock > 12 * 3600:
+            return True
+    return False
+
+
 def suspend_mods(state: dict, paths: dict, reason: str = "") -> dict:
     """摘掉 metamod 挂载，但**保留 overrides/botprofile.vpk**。
 
@@ -3152,6 +3303,19 @@ def _guard_loop(since: float) -> None:
             guard = state.setdefault("guard", {})
             if not crash:
                 # 正常退出（进菜单后自己关掉）或者事件日志没记录：不改判定
+                save_state(state)
+                return
+            if _guard_shutdown_evidence((resolve_paths(state) or {}).get("csgo"), since):
+                # 退出游戏那一下崩的（CSSharp 卸载 .NET 时固定崩在 0x2a896）：
+                # 游戏内一切正常，别判成「模组不兼容」把插件摘了
+                guard["broken"] = False
+                guard["strikes"] = 0
+                guard["lastLaunch"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                guard["note"] = ""
+                guard.pop("sig", None)
+                log(state, f"CS2 退出时崩溃（{crash.get('module') or '未知模块'} "
+                           f"{crash.get('code') or ''} {crash.get('offset') or ''}）："
+                           "只发生在关游戏那一下，游戏内换肤/强化不受影响，模组保持启用")
                 save_state(state)
                 return
             sig = "|".join([crash.get("module", ""), crash.get("code", ""), crash.get("offset", "")])
@@ -3480,8 +3644,8 @@ def _install_worker(tag: str) -> None:
                 pass
 
         args = [str(dest), "--handoff", str(os.getpid())]
-        if os.environ.get("WB_NO_BROWSER") == "1":
-            args.append("--no-browser")
+        if os.environ.get("WB_NO_WINDOW") == "1":
+            args.append("--background")
         subprocess.Popen(args, cwd=str(dest.parent), close_fds=True)
         _install_set(state="done", msg=f"已切换到 {tag}，正在启动新版本…")
         time.sleep(2.0)
@@ -3607,10 +3771,10 @@ def _startup_link() -> Path:
 def _launch_target() -> tuple[str, str]:
     """(目标程序, 参数) —— 桌面/启动文件夹快捷方式与 shell 启动共用。"""
     if FROZEN:
-        return str(Path(sys.executable).resolve()), "--no-browser"
+        return str(Path(sys.executable).resolve()), "--background"
     pyw = Path(sys.executable).with_name("pythonw.exe")
     interp = pyw if pyw.exists() else Path(sys.executable)
-    return str(interp), f'"{APP_DIR / "server.py"}" --no-browser'
+    return str(interp), f'"{APP_DIR / "server.py"}" --background'
 
 
 def _make_lnk(lnk: Path, target: str, args: str, workdir: str, icon: str, desc: str) -> None:
@@ -3692,7 +3856,7 @@ def _refresh_launch_link(state: dict) -> None:
         stale = (target and target.lower() != cur.lower()) or (not target and state.get("launchExe") not in (None, "", cur))
         if stale:
             try:
-                _make_lnk(link, cur, "--no-browser", str(APP_DIR), cur,
+                _make_lnk(link, cur, "--background", str(APP_DIR), cur,
                           "CS2 Workbench（-insecure 人机 + 换肤）")
                 log(state, f"开机自启已指向当前版本：{Path(cur).name}")
                 state["launchFixFor"] = cur
@@ -3705,12 +3869,12 @@ def _refresh_launch_link(state: dict) -> None:
 
 def _spawn_independent() -> None:
     """让资源管理器把 exe 拉起来 —— 父进程是 explorer，脱离当前进程树。"""
-    LAUNCH_FLAGS.write_text("takeover=1\nnobrowser=1\n", encoding="utf-8")
+    LAUNCH_FLAGS.write_text("takeover=1\nbackground=1\n", encoding="utf-8")
     target, _args = _launch_target()
     if FROZEN:
         subprocess.Popen(["explorer.exe", target], close_fds=True)
     else:
-        subprocess.Popen([sys.executable, str(APP_DIR / "server.py"), "--takeover", "--no-browser"],
+        subprocess.Popen([sys.executable, str(APP_DIR / "server.py"), "--takeover", "--background"],
                          cwd=str(APP_DIR), close_fds=True)
 
 
@@ -3771,27 +3935,20 @@ def make_shortcut(state: dict, paths: dict) -> dict:
 
 
 # --------------------------------------------------------------------------
-# HTTP
+# 内置 JSON 接口（只给 InventorySimulator 插件读库存，不提供任何网页）
 # --------------------------------------------------------------------------
 
-MIME = {
-    ".html": "text/html; charset=utf-8",
-    ".css": "text/css; charset=utf-8",
-    ".js": "application/javascript; charset=utf-8",
-    ".json": "application/json; charset=utf-8",
-    ".svg": "image/svg+xml",
-    ".png": "image/png",
-    ".ico": "image/x-icon",
-}
+class PluginHandler(BaseHTTPRequestHandler):
+    """插件用的小接口：/api/equipped/v5/<steamid>.json 与少量回写确认。
 
+    界面是原生窗口，不经过这里；这里只回 JSON，永远不会返回 HTML。
+    """
 
-class Handler(BaseHTTPRequestHandler):
     server_version = "CS2Workbench/" + APP_VERSION
 
     def log_message(self, fmt, *args):  # noqa: A003
         pass
 
-    # -- helpers -------------------------------------------------------
     def send_json(self, data, code=200):
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -3801,48 +3958,17 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def send_static(self, path: Path):
-        if not path.exists() or not path.is_file():
-            self.send_error(404)
-            return
-        body = path.read_bytes()
-        self.send_response(200)
-        self.send_header("Content-Type", MIME.get(path.suffix.lower(), "application/octet-stream"))
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
-
-    def read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
-        if not length:
-            return {}
-        try:
-            return json.loads(self.rfile.read(length).decode("utf-8"))
-        except Exception:
-            return {}
-
-    # -- routes --------------------------------------------------------
     def do_GET(self):
-        parsed = urllib.parse.urlparse(self.path)
-        route = parsed.path
-        if route in ("/", "/index.html"):
-            self.send_static(WEB_DIR / "index.html")
-            return
-        if route.startswith("/data/"):
-            self.send_static(DATA_DIR / route[len("/data/"):])
-            return
-        if route.startswith("/web/"):
-            self.send_static(WEB_DIR / route[len("/web/"):])
-            return
+        route = urllib.parse.urlparse(self.path).path
         if route.startswith("/api/equipped/v5/"):
-            # InventorySimulator 以「官方 API」的方式向本地工作台取库存，
-            # 这样插件走的是它自己的正常流程（连接时拉取、!ws 刷新），完全离线。
+            # 插件按官方 API 的格式向本机要库存，这样它能走自己的正常流程
+            # （连接时拉取、游戏内 !ws 刷新），完全离线。
             state = load_state()
             match = re.match(r"/api/equipped/v5/(\d+)\.json", route)
             steam_id = match.group(1) if match else ""
             payload = build_inventory(state)
-            has_any = bool(payload["tWeapons"] or payload["ctWeapons"] or payload["knives"] or payload["gloves"])
+            has_any = bool(payload["tWeapons"] or payload["ctWeapons"]
+                           or payload["knives"] or payload["gloves"])
             if not has_any or (state.get("steamId") and steam_id != state["steamId"]):
                 payload = {"agents": {}, "collectible": None, "ctWeapons": {}, "gloves": {},
                            "graffiti": None, "knives": {}, "loadout": None, "musicKit": None,
@@ -3875,24 +4001,17 @@ class Handler(BaseHTTPRequestHandler):
                 "home": str(HOME_DIR),
             })
             return
-        if route == "/api/state":
-            try:
-                data = self.api_state()
-            except Exception as exc:  # noqa: BLE001
-                self.send_json({"ok": False, "error": f"状态读取失败：{exc}"})
-                return
-            data["ok"] = True
-            self.send_json(data)
-            return
-        if route == "/api/update/progress":
-            self.send_json(install_progress())
-            return
-        self.send_static(WEB_DIR / route.lstrip("/"))
+        self.send_error(404)
 
     def do_POST(self):
         route = urllib.parse.urlparse(self.path).path
+        length = int(self.headers.get("Content-Length") or 0)
+        if length:
+            try:
+                self.rfile.read(length)
+            except Exception:  # noqa: BLE001
+                pass
         if route == "/api/shutdown":
-            self.read_json()
             self.send_json({"ok": True})
 
             def _bye() -> None:
@@ -3900,36 +4019,20 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.shutdown()
                 except Exception:  # noqa: BLE001
                     pass
-                _close_window()  # 窗口版：连窗口一起关，用户点了「退出」不该留个空壳
-                # 兜底：1.5 秒后窗口还没带走进程，就直接结束，避免留下看不见的空壳
-                threading.Timer(1.5, lambda: os._exit(0)).start()
+                _request_exit()
 
-            threading.Timer(0.4, _bye).start()
+            threading.Timer(0.2, _bye).start()
             return
         if route in ("/api/increment-item-stattrak", "/api/consume-item-spray", "/api/sign-in"):
-            # 插件在离线模式下仍会回写 StatTrak / 喷漆消耗，这里直接吞掉，保持日志干净
-            self.read_json()
+            # 插件在离线模式下仍会回写 StatTrak / 喷漆消耗，这里直接吞掉
             self.send_json({"ok": True})
             return
-        payload = self.read_json()
-        try:
-            with _lock:
-                state = load_state()
-                paths = resolve_paths(state)
-                if not state.get("steamId"):
-                    state["steamId"] = detect_steam_id(paths["steam"])
-                result = self.api_action(route, payload, state, paths)
-                save_state(state)
-            self.send_json({"ok": True, "result": result, "state": self.api_state()})
-        except Exception as exc:  # noqa: BLE001
-            with _lock:
-                state = load_state()
-                log(state, f"操作失败：{exc}", "error")
-                save_state(state)
-            self.send_json({"ok": False, "error": str(exc),
-                            "detail": traceback.format_exc().splitlines()[-3:]}, 400)
+        self.send_error(404)
 
-    # -- api -----------------------------------------------------------
+
+class ApiCore:
+    """界面直接调用的逻辑层：与原来的 HTTP 接口一一对应，但不走网络。"""
+
     def api_state(self) -> dict:
         state = load_state()
         paths = resolve_paths(state)
@@ -4236,6 +4339,69 @@ class Handler(BaseHTTPRequestHandler):
         raise RuntimeError(f"未知接口：{route}")
 
 
+
+_api_core = ApiCore()
+
+
+def snapshot() -> dict:
+    """界面读的整份数据：状态 + 体检 + 路径 + 元信息。"""
+    with _lock:
+        return _api_core.api_state()
+
+
+def dispatch(route: str, payload: dict | None = None) -> dict:
+    """界面直接调用的「接口」——和原来的 HTTP API 同一个实现，但不过网络。"""
+    with _lock:
+        state = load_state()
+        paths = resolve_paths(state)
+        if not state.get("steamId"):
+            state["steamId"] = detect_steam_id(paths["steam"])
+        result = _api_core.api_action(route, payload or {}, state, paths)
+        save_state(state)
+        return {"ok": True, "result": result, "state": _api_core.api_state()}
+
+
+def catalog() -> dict:
+    """皮肤目录（武器 / 刀 / 手套），读一次后缓存在内存里。"""
+    global _CATALOG
+    if _CATALOG is None:
+        try:
+            _CATALOG = json.loads((DATA_DIR / "catalog.json").read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            _CATALOG = {"weapons": [], "knives": [], "gloves": []}
+    return _CATALOG
+
+
+_CATALOG: dict | None = None
+
+
+def startup_check() -> None:
+    """开机自检：对齐挂载 / 插件 / 难度 / cfg，换版本后清旧 exe。"""
+    try:
+        state = load_state()
+        paths = resolve_paths(state)
+        if paths["csgo"]:
+            # 在线原版模式（多半刚删完模组打官匹）：只校准 gameinfo，不写 cfg
+            if (state.get("mode") or "") != "online":
+                hydrate_from_bot_cfg(state, paths)
+            ensure_ready(state, paths, repair=True)
+            if (state.get("mode") or "") != "online":
+                write_cfgs(state, paths)
+        save_state(state)
+    except Exception:  # noqa: BLE001
+        pass
+
+    if FROZEN:
+        _cleanup_old_exes()
+        try:
+            state = load_state()
+            _purge_older_exes(state)
+            _refresh_launch_link(state)
+            save_state(state)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def existing_instance() -> int | None:
     """已有实例在跑就直接复用，避免开一堆进程。"""
     for port in range(8787, 8800):
@@ -4328,7 +4494,7 @@ def _relaunch_detached() -> bool:
 
     env = dict(os.environ)
     env["WB_DETACHED"] = "1"
-    env["WB_NO_BROWSER"] = "1"  # 由父进程负责打开浏览器
+    env["WB_NO_WINDOW"] = "1"  # 父进程只负责把窗口带起来
 
     DETACHED_PROCESS = 0x00000008
     CREATE_NEW_PROCESS_GROUP = 0x00000200
@@ -4353,94 +4519,130 @@ def _relaunch_detached() -> bool:
 
 
 # --------------------------------------------------------------------------
-# 内置窗口：界面跑在自己的窗口里（WebView2 内核），不再拉起 Edge / 默认浏览器
+# 启动：原生窗口 + 插件用的本机 JSON 接口
 # --------------------------------------------------------------------------
 
-_WINDOW = None
-_NO_WINDOW = "--no-window" in _ARGS or os.environ.get("WB_NO_WINDOW") == "1"
-_WINDOW_THEME = {"bg": "#0f1115"}  # 深色，避免窗口出现时闪白
+_EXIT_HOOK = None
 
 
-def _webview_module():
-    """拿到 webview 模块；没有就返回 None（调用方退回系统浏览器）。"""
-    if _NO_WINDOW:
-        return None
-    try:
-        import webview  # noqa: PLC0415
-
-        return webview
-    except Exception as exc:  # noqa: BLE001
-        print(f"内置窗口不可用（{exc}），退回系统浏览器")
-        return None
-
-
-def _close_window() -> None:
-    window = _WINDOW
-    if window is None:
+def enable_dpi_awareness() -> None:
+    """必须在 import tkinter 之前调用，否则窗口会按 96dpi 建好后被系统缩小一圈。"""
+    if os.name != "nt":
         return
     try:
-        window.destroy()
+        import ctypes
+
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except Exception:  # noqa: BLE001
+            ctypes.windll.user32.SetProcessDPIAware()
     except Exception:  # noqa: BLE001
         pass
 
 
-def _show_ui(url: str) -> bool:
-    """用内置窗口打开界面并阻塞到窗口关闭；返回 False 表示没打开（需退回浏览器）。"""
-    global _WINDOW
-    webview = _webview_module()
-    if webview is None:
-        return False
-    title = f"CS2 Workbench v{APP_VERSION}"
-    try:
-        window = webview.create_window(
-            title,
-            url,
-            width=1480,
-            height=940,
-            min_size=(1080, 680),
-            background_color=_WINDOW_THEME["bg"],
-        )
-    except Exception as exc:  # noqa: BLE001
-        print(f"创建窗口失败（{exc}），退回系统浏览器")
-        return False
-
-    _WINDOW = window
-    try:
-        webview.start(debug=False)
-    except Exception as exc:  # noqa: BLE001
-        print(f"窗口启动失败（{exc}），退回系统浏览器")
-        return False
-    finally:
-        _WINDOW = None
-    return True
-
-
-def _open_ui(url: str) -> None:
-    """统一入口：窗口优先，窗口不可用才退回系统浏览器（--no-browser 时什么都不做）。"""
-    if os.environ.get("WB_NO_BROWSER"):
-        return
-    if _show_ui(url):
+def _msgbox(text: str, title: str = "CS2 Workbench", flags: int = 0x10) -> None:
+    """没有控制台时用系统对话框把话说明白（只用标准库 ctypes）。"""
+    if os.name != "nt":
+        print(f"{title}: {text}")
         return
     try:
-        webbrowser.open(url)
+        import ctypes
+
+        ctypes.windll.user32.MessageBoxW(0, text, title, flags)  # type: ignore[attr-defined]
+    except Exception:  # noqa: BLE001
+        print(f"{title}: {text}")
+
+
+def _request_exit() -> None:
+    """体面退出：有窗口就交给窗口关（服务随之停），没有就直接结束进程。"""
+    hook = _EXIT_HOOK
+    if hook is not None:
+        try:
+            hook()
+            return
+        except Exception:  # noqa: BLE001
+            pass
+    os._exit(0)
+
+
+def _focus_existing_window() -> bool:
+    """已有实例在跑：把它的窗口提到最前，而不是再开一个。"""
+    if os.name != "nt":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        found: list[int] = []
+
+        @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        def _visit(hwnd, _lparam):
+            length = user32.GetWindowTextLengthW(hwnd)
+            if length:
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                if buf.value.startswith("CS2 Workbench"):
+                    found.append(int(hwnd))
+            return True
+
+        user32.EnumWindows(_visit, 0)
+        if not found:
+            return False
+        hwnd = found[0]
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(hwnd)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _read_launch_flags() -> None:
+    """「设为常驻」触发的独立进程会写 launch.flags，让新进程静默接管。"""
+    global TAKEOVER
+    if not LAUNCH_FLAGS.exists():
+        return
+    try:
+        flags = LAUNCH_FLAGS.read_text(encoding="utf-8", errors="ignore")
+        LAUNCH_FLAGS.unlink()
+        if "takeover=1" in flags:
+            TAKEOVER = True
+        if "nobrowser=1" in flags or "background=1" in flags:
+            os.environ["WB_NO_WINDOW"] = "1"
     except Exception:  # noqa: BLE001
         pass
+
+
+def _bind_plugin_server(start_port: int) -> tuple[ThreadingHTTPServer, int]:
+    """只监听本机回环：给换肤插件回库存 JSON。端口被占就顺延。"""
+    last: Exception | None = None
+    for candidate in (*range(start_port, start_port + 13), 0):
+        try:
+            httpd = ThreadingHTTPServer(("127.0.0.1", candidate), PluginHandler)
+            httpd.daemon_threads = True
+            return httpd, int(httpd.server_address[1])
+        except OSError as exc:  # noqa: PERF203
+            last = exc
+    raise RuntimeError(f"无法监听本机端口：{last}")
+
+
+def _serve_forever(httpd: ThreadingHTTPServer) -> None:
+    while True:
+        try:
+            httpd.serve_forever(poll_interval=0.5)
+            break
+        except KeyboardInterrupt:
+            break
+        except Exception as exc:  # noqa: BLE001
+            print(f"接口异常：{exc}，2 秒后自动恢复")
+            time.sleep(2)
 
 
 def main() -> None:
     global RUNTIME_PORT, TAKEOVER
 
-    # 由「设为常驻」触发的独立进程：接管现有端口并静默运行
-    if LAUNCH_FLAGS.exists():
-        try:
-            flags = LAUNCH_FLAGS.read_text(encoding="utf-8", errors="ignore")
-            LAUNCH_FLAGS.unlink()
-            if "takeover=1" in flags:
-                TAKEOVER = True
-            if "nobrowser=1" in flags:
-                os.environ["WB_NO_BROWSER"] = "1"
-        except Exception:  # noqa: BLE001
-            pass
+    _read_launch_flags()
 
     if HANDOFF_PID:
         # 升级 / 回退：老进程正在退出，等它让出端口，不要挂到它身上
@@ -4451,131 +4653,84 @@ def main() -> None:
             time.sleep(0.25)
         TAKEOVER = True
 
+    background = ("--background" in _ARGS or "--no-window" in _ARGS
+                  or os.environ.get("WB_NO_WINDOW") == "1")
+
     already = existing_instance()
     if already:
         if TAKEOVER:
-            # 常驻任务接管：先让老实例退出（留 1.2 秒把发起方的响应写完）
-            time.sleep(1.2)
+            time.sleep(1.0)
             _shutdown_instance(already)
             for _ in range(80):
                 if not existing_instance():
                     break
                 time.sleep(0.25)
         else:
-            url = f"http://127.0.0.1:{already}/"
-            print(f"工作台已在运行：{url}")
-            _open_ui(url)
-            # 界面已挂在既有实例上，本进程没有事做，直接退出（窗口关掉就走）
+            if _focus_existing_window():
+                return
+            _msgbox("工作台已经在后台常驻运行。\n\n"
+                    "想看到窗口：先在任务管理器结束旧的 CS2 Workbench 进程，再双击程序。",
+                    "CS2 Workbench")
             return
 
-    if _relaunch_detached():
-        port = _wait_for_instance(15.0)
-        if port:
-            print(f"工作台已在后台运行：http://127.0.0.1:{port}/")
-            _open_ui(f"http://127.0.0.1:{port}/")
-            return
-        print("后台实例启动超时，改为在当前进程内启动")
-
-    # 抢独占锁：拿不到说明另一个进程还活着，别抢端口
     locked = _acquire_instance_lock(10.0)
     if not locked:
         port = _wait_for_instance(6.0)
         if port:
-            print(f"已有实例在运行：http://127.0.0.1:{port}/")
-            _open_ui(f"http://127.0.0.1:{port}/")
+            if _focus_existing_window():
+                return
+            _msgbox("工作台已经在本机运行，但窗口没能唤到前面。\n\n"
+                    "可以先结束旧进程再启动，或在「部署 → 常驻运行」里取消常驻。",
+                    "CS2 Workbench")
             return
-        # 锁被占着却没人应答（上次被强杀留下的僵尸锁）：
-        # 绝不静默退出，换一组端口照样把界面跑起来
+        # 锁被占着却没人应答（上次被强杀留下的僵尸锁）：换一组端口照样跑
         print("独占锁被占用但服务无响应，改在备用端口启动")
 
-    start_port = 8787 if locked else 8800
-    port = start_port
-    httpd = None
-    for candidate in range(start_port, start_port + 13):
-        try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", candidate), Handler)
-            port = candidate
-            break
-        except OSError:
-            continue
-    if httpd is None:
-        print("端口被占用，无法启动")
-        return
-
-    httpd.daemon_threads = True
+    httpd, port = _bind_plugin_server(8787 if locked else 8800)
     RUNTIME_PORT = port
-    url = f"http://127.0.0.1:{port}/"
-
-    # 开机先自检 + 对齐配置：关掉再打开也不会出现「进游戏没皮肤、bot 还是原版」
-    try:
-        state = load_state()
-        paths = resolve_paths(state)
-        if paths["csgo"]:
-            # 在线原版模式（多半刚删完模组打官匹）：只校准 gameinfo，不写 cfg
-            if (state.get("mode") or "") != "online":
-                hydrate_from_bot_cfg(state, paths)
-            ensure_ready(state, paths, repair=True)
-            if (state.get("mode") or "") != "online":
-                write_cfgs(state, paths)
-        save_state(state)
-    except Exception:
-        pass
-
-    # 升级 / 回退之后：清掉旧 exe 与安装包，快捷方式指到新文件
-    if FROZEN:
-        _cleanup_old_exes()
-        try:
-            state = load_state()
-            _purge_older_exes(state)
-            _refresh_launch_link(state)
-            save_state(state)
-        except Exception:  # noqa: BLE001
-            pass
-
-    print("=" * 56)
-    print(f"  CS2 训练工作台 v{APP_VERSION} 已启动")
-    print(f"  {url}")
-    if _NO_WINDOW or os.environ.get("WB_NO_BROWSER"):
-        print("  仅服务模式（不打开界面），Ctrl+C 停止")
-    else:
-        print("  界面在自己的窗口里（WebView2 内核，不依赖浏览器）")
-        print("  关掉窗口即退出，服务随之停止")
-    print("=" * 56)
-
-    # 单次异常不致命：记录后重建监听继续服务，避免页面直接变 Failed to fetch
-    def _serve() -> None:
-        while True:
-            try:
-                httpd.serve_forever(poll_interval=0.5)
-                break
-            except KeyboardInterrupt:
-                print("\n已停止")
-                break
-            except Exception as exc:  # noqa: BLE001
-                print(f"服务异常：{exc}，2 秒后自动恢复")
-                time.sleep(2)
-
-    server_thread = threading.Thread(target=_serve, name="wb-http", daemon=False)
+    server_thread = threading.Thread(target=_serve_forever, args=(httpd,),
+                                     name="wb-plugin-api", daemon=True)
     server_thread.start()
 
-    # 有窗口时：主线程跑窗口，窗口关掉后收尾服务并退出
-    if not (os.environ.get("WB_NO_BROWSER") or _NO_WINDOW) and _show_ui(url):
+    if background:
+        print("=" * 56)
+        print(f"  CS2 工作台 v{APP_VERSION} 已在后台运行（不显示窗口）")
+        print(f"  库存接口 http://127.0.0.1:{port}/api/equipped/v5/<steamid>.json")
+        print("  Ctrl+C 停止")
+        print("=" * 56)
+        try:
+            while True:
+                time.sleep(3600)
+        except KeyboardInterrupt:
+            pass
         try:
             httpd.shutdown()
         except Exception:  # noqa: BLE001
             pass
-        server_thread.join(timeout=4.0)
-        print("窗口已关闭，工作台退出")
         return
 
-    # 没有窗口（--no-browser / 无 webview）：退回系统浏览器，保持服务常驻
-    if not (os.environ.get("WB_NO_BROWSER") or _NO_WINDOW):
+    enable_dpi_awareness()  # 先声明 DPI 感知，再让 tkinter 创建窗口
+    try:
+        from wbui.app import WorkbenchApp
+    except Exception:  # noqa: BLE001
+        detail = traceback.format_exc()
         try:
-            webbrowser.open(url)
+            (HOME_DIR / "startup-error.log").write_text(detail, encoding="utf-8")
         except Exception:  # noqa: BLE001
             pass
+        _msgbox(f"界面模块加载失败：\n\n{detail[-1200:]}", "CS2 Workbench 启动失败")
+        httpd.shutdown()
+        return
 
-    server_thread.join()
+    app = WorkbenchApp(plugin_port=port, startup=startup_check)
+    _EXIT_HOOK = app.request_quit
+    try:
+        app.run()
+    finally:
+        try:
+            httpd.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 if __name__ == "__main__":
@@ -4585,7 +4740,7 @@ if __name__ == "__main__":
         detail = traceback.format_exc()
         try:
             (HOME_DIR / "startup-error.log").write_text(detail, encoding="utf-8")
-        except Exception:
+        except Exception:  # noqa: BLE001
             pass
         if FROZEN and os.name == "nt":
             try:
@@ -4593,7 +4748,7 @@ if __name__ == "__main__":
 
                 ctypes.windll.user32.MessageBoxW(  # type: ignore[attr-defined]
                     0, detail[-1200:], "CS2 Workbench 启动失败", 0x10)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
         else:
             print(detail)

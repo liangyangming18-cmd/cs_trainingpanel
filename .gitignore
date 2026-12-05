@@ -19,3 +19,8 @@ launch.flags
 # 临时
 _tmp/
 *.log
+
+
+# 界面偏好 / 更新缓存
+ui.json
+updates/

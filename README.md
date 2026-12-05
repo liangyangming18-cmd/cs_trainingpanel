@@ -1,12 +1,28 @@
-# CS2 WORKBENCH v2.4.2
+# CS2 WORKBENCH v2.5.1
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
 - 人机 AI：[ed0ard/CS2-Bot-Improver](https://github.com/ed0ard/CS2-Bot-Improver)（Metamod + CounterStrikeSharp 插件组 + botprofile 覆盖）
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
-- 界面：原生 HTML/CSS/JS，Windows 11 Fluent 风格（Mica 分层、8px 圆角、Segoe UI Variable、跟随系统明暗）；后端是 Python 标准库，打包成单文件 exe
+- 界面：**原生 Windows 窗口**（Tk 控件，不是网页、不需要 WebView2、不会打开浏览器），Windows 11 Fluent 配色（跟随系统明暗、Segoe UI、卡片/芯片/开关/滑杆）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v2.4.2**（程序名就是 `CS2 Workbench v2.4.2.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v2.5.1**（程序名就是 `CS2 Workbench v2.5.1.exe`，界面左上角与底部命令栏同步显示）
+
+### v2.5.1 改了什么（换肤 / 强化人机失效的真因 + 界面改为原生窗口）
+
+| 改动 | 说明 |
+| --- | --- |
+| **根因：两条挂载插错了位置** | v2.4.2 为了修官匹哈希，改成「在 Valve 原件上增删挂载行」，但插入点选的是 `Game core` **后面**。引擎按 SearchPaths 顺序找 `bin/win64/server.dll`：`Game csgo` 排前面就先命中官方那个 34MB 的 server.dll，Metamod 的 loader 永远遮蔽不上 —— 文件看着完全正确、自检全绿，进游戏却一个插件都不加载 |
+| **实测证据** | 错序时 `cs2.exe` 进程里只有 `server.dll`（34.5MB，官方），没有 `metamod.2.cs2.dll` / `counterstrikesharp.dll`，`counterstrikesharp.log` 也没有本次运行记录；把两行挪到 `Game csgo` 之前再启动，进程里出现 `metamod.2.cs2.dll` + `BotController` / `BotHider` / `BotVision` + `counterstrikesharp`，日志里 11 个插件全部 `Finished loading`（含 InventorySimulator、BotHiderImpl） |
+| **修法** | 挂载行统一插在 `Game csgo` 之前，顺序仍是 `overrides/botprofile.vpk` → `addons/metamod`，与模组自带模板一致；增删依旧严格对称，删掉挂载后与 Valve 原件逐字节相同（实测 reversible=True） |
+| **自检能识别「有挂载但位置错」** | 以前只判断字符串在不在，位置错了照样报 ✓。现在 `gameinfo_mounts()` 多返回 `orderOk`，兼容卡片会直接亮「Metamod 挂载位置不对（插件不会加载）」，自检 / 「更新换肤与插件」会把挂载原地挪回去，且按字节写回、保留 CRLF |
+| **退出时的崩溃不再当成启动崩溃** | CounterStrikeSharp 在**关掉游戏**那一下会固定崩在 `counterstrikesharp.dll+0x2a896`（0xc0000409）。游戏内一切正常，但旧守卫把它记成「CS2 启动崩溃」，连续两次就摘掉模组 → 下次启动回原版，用户看到的就是「换肤和强化人机都没了」。现在读 CSSharp 日志里的 `CGameSystem::Shutdown`：判定为退出崩溃时只记一条日志，模组保持启用、崩溃计数清零 |
+| **界面彻底去网页化** | 旧版是 HTML/CSS/JS 跑在 WebView2 里（本质仍是网页壳），现在删掉 `web/`、WebView2、pywebview 和浏览器兜底，七个页面全部用 **Tk 原生控件**重写：左侧导航、卡片、芯片、开关、滑杆、下拉框、表格都是 Windows 自己的控件，逻辑直接调用后端函数（不再经过 `127.0.0.1:8787` 的网页）。exe 内只保留一个本机 **JSON 接口**给换肤插件读库存（只回 JSON，绝不返回 HTML） |
+| **上手就看得见"到底加没加载"** | 任务说明里最坑的是「文件全绿、进游戏没效果」。新的兼容卡片直接读 `counterstrikesharp/logs/log-all*.txt`，显示「上次进图 15:54 · 10 个插件（含换肤 / 真人身份）」；概览的就绪检查也多一项「上次进图插件真的加载了」，一眼分清是环境没配好还是根本没进图 |
+
+> 已经装过 v2.4.2 的机器：打开工作台 → 部署页点一次「更新换肤与插件」即可（自检会自动把挂载挪回 `Game csgo` 前面），不用重装游戏文件。
+>
+> 真实运行证据（本机 2026-12-05 15:53 那一局）：`metamod.2.cs2.dll` + `counterstrikesharp` 都进了 `cs2.exe`，`log-all` 里 `Bot AI`、`BotAimImprover`、`BotControllerImpl`、`BotHiderImpl`、`InventorySimulator`、`NadeSystem` 等 10 个插件全部 `Finished loading`，进图后 `BotAimImprover` 已开始接管瞄准。
 
 ### v2.4.2 改了什么（删完模组进不了官匹：游戏文件无签名）
 
@@ -118,16 +134,18 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 ## 一、启动
 
-双击 **`CS2 Workbench v2.4.2.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
+双击 **`CS2 Workbench v2.5.1.exe`**，大约 10–20 秒后弹出**程序自己的原生窗口**（不打开浏览器、不需要 WebView2、不依赖任何网络）。
 > 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
-- 单文件，不需要装 Python；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
-- **模组来源优先用你自己那份** `D:\Klay\Downloads\CS2BotImprover`（你在 Panel.exe 里改的参数会直接生效）；找不到时才用 exe 内嵌的模组包，并解到 `mods/`（约 170 MB，只解一次）
+- 单文件，不需要装 Python、不需要 WebView2、不需要浏览器；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
+- **界面是 Windows 原生控件**（Tk：按钮、开关、滑杆、表格都是系统控件），不是网页套壳：
+  没有地址栏、没有 HTML、没有本地网页；后端逻辑和界面在同一个进程里直接调用
+- **模组来源优先用你自己那份** `D://Klay//Downloads//CS2BotImprover`（你在 Panel.exe 里改的参数会直接生效）；找不到时才用 exe 内嵌的模组包，并解到 `mods/`（约 170 MB，只解一次）
 - 运行时数据（`state.json`、`ledger.json`、`backup/`）也放在 exe 旁边；目录不可写时自动改用 `%LOCALAPPDATA%\CS2Workbench`
-- 再双击一次不会起第二个服务：只会新开一个窗口，连到已经在跑的那个实例
-- **关窗口 = 退出**（服务随之停止）；想只跑服务不开界面用 `--no-browser`，想脱离窗口长期驻留用「部署 → 设为常驻运行」（它自动带 `--no-browser`）
-- 万一服务真的被结束了，页面不会只甩一个 `Failed to fetch`：顶部会弹出白色提示条，页面变暗暂停，**每 2.5 秒自动重连**，服务一回来就自动接回原来的状态（也可以点提示条右侧「立即重试」，或重新双击 exe）
+- 再双击一次不会起第二个进程：会直接把已经在跑的那个窗口提到前面
+- **关窗口 = 退出**；想脱离窗口长期驻留（后台常驻、只保留换肤接口）用「部署 → 设为常驻运行」，它带 `--background` 启动
 - 想从终端启动又不希望随终端关闭：`set WB_DETACH=1` 再运行，exe 会用 `DETACHED_PROCESS` + `CREATE_BREAKAWAY_FROM_JOB` 把自己重新拉成独立进程
+- 只有换肤插件读库存那一步需要本机接口：`http://127.0.0.1:<端口>/api/equipped/v5/<steamid>.json`，只返回 JSON，不是网页
 
 > 首次使用先看「部署」页：确认 CS2 目录 → 点「安装 / 更新模组」。
 
@@ -137,14 +155,14 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 | 按钮 | 做了什么 |
 | --- | --- |
-| **设为常驻运行** | ① 在 `%APPDATA%\…\Start Menu\Programs\Startup\` 放一个 `CS2 Workbench.lnk`（登录 Windows 自动启动，`--no-browser` 静默）；② 立刻写 `launch.flags`，再用 `explorer.exe` 把 exe 拉起来 —— 新进程的父进程是 explorer，**脱离当前进程树**，随后接管端口（老进程自己退出） |
+| **设为常驻运行** | ① 在 `%APPDATA%\…\Start Menu\Programs\Startup\` 放一个 `CS2 Workbench.lnk`（登录 Windows 自动启动，`--background` 静默）；② 立刻写 `launch.flags`，再用 `explorer.exe` 把 exe 拉起来 —— 新进程的父进程是 explorer，**脱离当前进程树**，随后接管端口（老进程自己退出） |
 | **打开启动文件夹** | 直接看/删那个快捷方式，透明可控 |
 | **取消常驻** | 删掉启动文件夹里的快捷方式，当前服务不受影响 |
 
 不用 `schtasks` / 计划任务，不用管理员权限，也不会往系统里塞服务。判断是否真的独立了：
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.4.2.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.5.1.exe'" |
   Select-Object ProcessId, ParentProcessId
 # 第一层父进程应该是 explorer.exe
 ```
@@ -378,9 +396,10 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v2.4.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+├─ CS2 Workbench v2.5.1.exe   双击即用（自带原生界面 / data / 模组包）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
-├─ server.py              本地服务端（标准库，无依赖）
+├─ server.py              全部业务逻辑（标准库，无依赖；含给插件用的 JSON 接口）
+├─ wbui/                  原生界面（Tk）：app.py + widgets.py + pages/ 七个页面
 ├─ state.json             运行状态（模式、难度、对局参数、库存模型、官网缓存）
 ├─ ledger.json            部署台账（新建 / 改写的文件 + 备份位置）
 ├─ ledger/files/          被改写文件的原始副本，还原时用
@@ -390,7 +409,7 @@ CS2-Workbench/
 ├─ data/catalog.json      武器 / 刀 / 手套 目录
 ├─ tools/build_catalog.py 重新生成皮肤目录
 ├─ tools/build_exe.py     打 exe（含图标、模组包）
-└─ web/                   index.html / theme.css / app.js
+└─ tools/                 打包 / 皮肤目录 / 发布脚本
 ```
 
 想给某个皮肤补中文名，改 `tools/build_catalog.py` 里的 `PAINT_NAMES`，再执行：
@@ -404,8 +423,8 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v2.4.2`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.4.2.exe`），改回原名或直接用都能跑
+- 每个版本一个 tag（`v1.0.1` … `v2.5.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.5.1.exe`），改回原名或直接用都能跑
 - 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」；点「升级 / 回退并安装」会直接下载 exe、替换自身并重启，不用手动拷文件
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：

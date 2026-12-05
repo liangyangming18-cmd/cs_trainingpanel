@@ -1,72 +1,82 @@
 CS2 WORKBENCH
-版本: v2.4.2
-程序名: CS2 Workbench v2.4.2.exe
-构建: 2026-12-05（修「删完模组进不了官匹 / 游戏文件无签名」）
+版本: v2.5.1
+程序名: CS2 Workbench v2.5.1.exe
+构建: 2026-12-05（修「强化人机 / 换肤失效」+ 界面改为原生窗口）
 
-这版修的是一个很窄但很致命的问题：点完「一键删除全部模组文件」，
-开游戏能进，但一匹配官匹就弹：
+这版解决两件事：进游戏没皮肤、人机没变强；以及界面不再是一个网页壳。
 
-    系统检测到您的一些游戏文件无签名或签名无效。
-    您将无法加入 VAC 安全服务器。
+==================================================
+1) 强化人机 / 换肤为什么没生效
+==================================================
+根因只有一个：v2.4.2 把 metamod 的挂载行插在了 `Game core` 后面。
 
-根因只有一个文件：csgo/gameinfo.gi。
+引擎按 SearchPaths 顺序找 bin/win64/server.dll。`Game csgo` 排在挂载前面，
+就先命中官方那个 34MB 的 server.dll，Metamod 的 loader 永远遮蔽不上 ——
+文件看着完全正确、自检全绿，进游戏却一个插件都不加载。
 
+实测（错序时）：cs2.exe 进程里只有官方 server.dll，没有 metamod.2.cs2.dll，
+counterstrikesharp.log 连本次运行的记录都没有。
+把同两条挂载挪到 `Game csgo` 之前：metamod + BotController / BotHider /
+BotVision + counterstrikesharp 全部进进程，11 个插件逐个 Finished loading。
 
-1) 根因：还原用的不是 Valve 原件，是模组自带的模板
-   - VAC 会按哈希校验 gameinfo.gi。只要和当前 CS2 build（2000951）的原件
-     差一个字节，就会被判「无签名 / 签名无效」，VAC 服务器直接拒绝。
-   - v2.4.1 及更早的「一键删除全部模组文件」写回的是模组包里的
-     CS2BotImprover/backup/Online/gameinfo.gi。实测这份比 Valve 原件
-     多一行（30 字节）：
+修法：
+  · 插入点改到 `Game csgo` 之前，顺序 overrides/botprofile.vpk → addons/metamod，
+    和模组自带模板一致；增删严格对称，删掉后与 Valve 原件逐字节相同。
+  · 自检新增「位置对不对」：gameinfo_mounts().orderOk。位置错时兼容卡片直接
+    说「Metamod 挂载位置不对（插件不会加载）」，「更新换肤与插件」会把两行
+    原地挪回去（按字节写，CRLF 不动）。
+  · ensure_gameinfo_mounts 改 read_bytes，避免 read_text 把 CRLF 归一成 LF
+    导致官匹哈希不对。
+  · 退出崩溃不再误判：CSSharp 关游戏时固定崩在 counterstrikesharp.dll+0x2a896
+    （0xc0000409），旧守卫把它记成「启动崩溃」，连续两次就摘掉模组。
+    现在读日志里的 CGameSystem::Shutdown，判定为退出崩溃：只记一条日志、
+    模组保持启用、崩溃计数清零。
+  · 兼容卡片新增「上次进图」实测行：直接读 counterstrikesharp/logs/log-all*.txt，
+    显示「上次进图 15:54 · 10 个插件（含换肤 / 真人身份）」。文件全绿但插件
+    没加载时，这一行会立刻露馅；概览的就绪检查也多了一项同样的判断。
 
-             "cl_interp_parallel"            "1"
+==================================================
+2) 界面改成原生窗口（不再是网页套壳）
+==================================================
+旧版是 HTML/CSS/JS 跑在 WebView2 里：要 WebView2 运行时、缺了就退回浏览器、
+本质还是网页。这一版把 web/、WebView2、pywebview 和浏览器兜底全部删掉。
 
-     所以模组删干净了、文件也确实「没有 metamod 挂载」，但哈希不对，
-     官匹照样进不去 —— 这才是「删完就进不了官匹」的真正原因。
-   - 顺带漏删：addons/BotController、addons/BotHider、addons/BotVision
-     这三个是插件运行时自己建的目录（logs / config.json / gamedata.json），
-     不在台账里，所以「删除全部」之后它们还留着。
+  · 七个页面（概览 / 对局 / 换肤 / 部署 / 清理 / 日志 / 设置）全部用 Tk 原生
+    控件重写：左侧导航、卡片、芯片、开关、滑杆、下拉框、表格都是 Windows
+    自己的控件。
+  · 界面直接调用后端函数，不再经过 http://127.0.0.1:8787 的网页，也不再需要
+    任何 HTML。整个程序是一个进程、一个 exe。
+  · 只保留一个本机 JSON 接口给换肤插件读库存（/api/equipped/v5/<steamid>.json），
+    只回 JSON、绝不返回 HTML —— 这是插件的协议要求，不是网页。
+  · 不再依赖 WebView2；双击就是原生窗口，关窗口即退出。
+  · 主题仍是 自动 / 浅色 / 深色，设置页切换立即重建界面；界面会跟随窗口宽度
+    自动折行，窄窗口也不会把字裁掉。
+  · 常驻运行改用 --background（只跑后台与库存接口，不显示窗口）。
 
-2) 修法
-   a. 官方原件归档：第一次见到「不含挂载行」的 gameinfo.gi，就按
-      game/csgo/steam.inf 里的 ClientVersion 存成 data/gameinfo/<build>.gi。
-      exe 里已经带了当前 build 2000951 的那份（26580 字节）。
-   b. 还原按字节写回：不再拿模组模板顶替。模式切换也改成「在原件上
-      增删那两条 Game 挂载行」，增删严格对称、CRLF 原样保留，
-      随时可以逐字节回到原件。
-   c. 防二次污染：如果某个「干净」文件和模组模板一模一样，就不收进
-      原件归档（v2.4.1 留下的那种文件正是它，不能被当成官方）。
-   d. 部署页新增两个按钮：
-        · 修复官匹（写回官方文件）—— 比对并写回原件，顺手清插件运行目录
-        · Steam 校验 CS2 文件 —— 触发 steam://validate/730，让 Steam 重下原件
-      删完之后如果拿不准，点一下「Steam 校验」，几十秒就好。
-   e. 「一键删除全部模组文件」现在会一起清掉 BotController / BotHider /
-      BotVision 这些运行时目录，结果里直接告诉你 gameinfo 是否和原件
-      逐字节一致。
-   f. 写文件的路径换成按字节写（新的 Ledger.put_bytes）：以前用文本写会
-      把 CRLF 归一成 LF，哈希同样对不上。
-
-3) 实测（CS2 1.42.0.1 / ClientVersion 2000951）
-   - 旧模板 26610 字节 sha 22811f39…，Valve 原件 26580 字节 sha 02e72922…
-     diff 只有一行 cl_interp_parallel
-   - Steam 校验：直接删掉 gameinfo.gi 并重下，官匹恢复
-   - 归档还原：online / boost / skin / withbots 四种模式生成后，
-     把两条挂载删掉都能逐字节回到原件（脚本比对 == True）
-   - 临时目录全流程：带挂载状态点「删除全部」→ 原件逐字节写回、
-     addons 与 overrides 清空、残留目录为 0
+==================================================
+3) 实测
+==================================================
+  · 错序 gameinfo → 自检 orderOk false → 修复后 true；四模式来回切，
+    删掉挂载后与 Valve 原件逐字节一致（md5 回到原件）
+  · 本机 2026-12-05 15:53 实机进图：log-all 里 Bot AI / BotAimImprover /
+    BotControllerImpl / BotHiderImpl / InventorySimulator / NadeSystem 等
+    10 个插件全部 Finished loading，进图后 BotAimImprover 已接管瞄准
+  · exe 冒烟：七个页面 + 明暗主题各跑一遍无异常；库存接口返回
+    tWeapons / ctWeapons / knives / gloves 全部正常
+  · 体积 79.0 MB（比带 WebView2 桥接的旧版更小）
 
 仓库
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.4.2   源码即该 tag 下的提交
+  tag: v2.5.1   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.4.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
-  server.py / web/ / tools/  源码
+  CS2 Workbench v2.5.1.exe   双击即用（自带原生界面 / data / 模组包）
+  server.py                  全部业务逻辑
+  wbui/                      原生界面（Tk）
   README.md                  完整说明
-  tools/publish.py           一条命令打包 + 发布
 
 已知限制
-  - 窗口依赖 WebView2 运行时（Win11 预装；Win10 若缺失会自动退回浏览器）
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.4.2.exe
-  - 官方原件按 build 归档：CS2 大更新后第一次启动会自动收一份新的；
-    如果中途被别的工具改过，点一次「Steam 校验 CS2 文件」即可复位
+  - 换肤插件读本地库存时需要一个本机端口（8787–8799，被占则顺延），
+    只返回 JSON；关掉工作台就没有这个接口
+  - CSSharp 在退出游戏时崩在 0x2a896 是上游行为，游戏内不受影响
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.5.1.exe

@@ -6,8 +6,9 @@
 用法：python tools/build_exe.py
 产物：dist/CS2Workbench.exe
 
-exe 自带 web/、data/ 与模组包 payload.zip，第一次运行会把模组解到
+exe 自带原生界面（wbui/）、data/ 与模组包 payload.zip，第一次运行会把模组解到
 exe 同目录的 mods/ 下，因此不再需要旁边的 CS2BotImprover 文件夹。
+界面是 Tk 原生窗口，不打包 web/、不带 WebView2、也不会拉起浏览器。
 """
 
 from __future__ import annotations
@@ -120,19 +121,20 @@ def build() -> None:
         "--distpath", str(ROOT),
         "--workpath", str(BUILD / "work"),
         "--specpath", str(BUILD),
-        "--add-data", f"{ROOT / 'web'};web",
         "--add-data", f"{ROOT / 'data'};data",
         "--add-data", f"{payload};.",
-        # 内置窗口（pywebview + WebView2 + pythonnet）需要的运行时资源
-        "--collect-all", "webview",
-        "--collect-all", "clr_loader",
-        "--collect-all", "pythonnet",
-        "--hidden-import", "clr",
-        "--hidden-import", "webview.platforms.winforms",
-        "--hidden-import", "webview.platforms.edgechromium",
+        # 原生界面：Tk 控件 + 本仓库的 wbui 包
+        "--collect-submodules", "wbui",
+        "--hidden-import", "tkinter",
+        "--hidden-import", "tkinter.ttk",
+        "--hidden-import", "tkinter.font",
+        # 明确排除网页壳（避免装过 pywebview 的机器把几百 MB 运行时打进来）
+        "--exclude-module", "webview",
+        "--exclude-module", "clr",
+        "--exclude-module", "pythonnet",
     ]
     if icon.exists():
-        cmd += ["--icon", str(icon)]
+        cmd += ["--icon", str(icon), "--add-data", f"{icon};."]
     cmd.append(str(ROOT / "server.py"))
 
     print("运行：" + " ".join(cmd))
