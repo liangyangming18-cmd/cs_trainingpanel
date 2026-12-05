@@ -1,64 +1,72 @@
 CS2 WORKBENCH
-版本: v2.4.1
-程序名: CS2 Workbench v2.4.1.exe
-构建: 2026-12-05（修复换肤 / 强化人机失效；bot 名字与头像回到真人）
+版本: v2.4.2
+程序名: CS2 Workbench v2.4.2.exe
+构建: 2026-12-05（修「删完模组进不了官匹 / 游戏文件无签名」）
 
-这版修的是「换不了肤、强化人机没感觉、bot 变成机器人 1/2/3」这一串问题，
-根因只有一个：BotHider 原生插件在 CS2 1.42 上会在进图 20 秒左右崩溃，
-工作台随即把整套插件判成"不兼容"隔离掉，换肤和强化人机跟着一起失效。
+这版修的是一个很窄但很致命的问题：点完「一键删除全部模组文件」，
+开游戏能进，但一匹配官匹就弹：
+
+    系统检测到您的一些游戏文件无签名或签名无效。
+    您将无法加入 VAC 安全服务器。
+
+根因只有一个文件：csgo/gameinfo.gi。
 
 
-1) 根因：一次崩溃，全盘失效
-   - BotHider 负责把 bot 的 persona name / SteamID 换成 bot_info.json 里的真选手，
-     客户端按 SteamID 去拿头像 —— 也就是「头像和名字和真人一致」这件事本身。
-   - 它自带的 0.7.1 版本在 2026-11-23 之后的 CS2 上必崩：
-     cs2.exe 0xc0000005 / 0xc0000409，崩在 tier0.dll+0xbc62c 或
-     counterstrikesharp.dll+0x2a896，每次都在进图后 20 秒上下。
-   - 旧版工作台看到崩溃就 suspend_mods：把 gameinfo.gi 换成「在线原版」模板，
-     连 csgo/overrides/botprofile.vpk 一起摘掉。于是：
-       · 换肤插件不加载 → 没皮肤
-       · 强化 AI 插件不加载 → 人机是原版水平
-       · botprofile 覆盖也没了 → bot 名字退回「机器人 1/2/3」、头像默认图标
-     而且这个隔离会一直留着，之后每次点启动都是原版，用户看到的正是"什么都没了"。
+1) 根因：还原用的不是 Valve 原件，是模组自带的模板
+   - VAC 会按哈希校验 gameinfo.gi。只要和当前 CS2 build（2000951）的原件
+     差一个字节，就会被判「无签名 / 签名无效」，VAC 服务器直接拒绝。
+   - v2.4.1 及更早的「一键删除全部模组文件」写回的是模组包里的
+     CS2BotImprover/backup/Online/gameinfo.gi。实测这份比 Valve 原件
+     多一行（30 字节）：
+
+             "cl_interp_parallel"            "1"
+
+     所以模组删干净了、文件也确实「没有 metamod 挂载」，但哈希不对，
+     官匹照样进不去 —— 这才是「删完就进不了官匹」的真正原因。
+   - 顺带漏删：addons/BotController、addons/BotHider、addons/BotVision
+     这三个是插件运行时自己建的目录（logs / config.json / gamedata.json），
+     不在台账里，所以「删除全部」之后它们还留着。
 
 2) 修法
-   a. BotHider 升级到 0.7.2（上游 2026-11-24 就是修这个"进图崩溃"的版本），
-      装完 / 自检 / 修复插件时自动比对 dll 里的版本号并升级、改回启用状态。
-      实测：同一套插件 + 0.7.2 连跑 5 分钟（进图、bot 交战）不再崩。
-   b. 崩溃隔离不再"一次就判死刑"：
-      第一次崩溃只记日志、保留模组，提示再启动一次；
-      连续 2 次崩在同一模块同一偏移才降级。
-      成功进图（活过 150 秒）会把计数清零。
-   c. 降级也不再摘 botprofile：隔离时用的模板保留 csgo/overrides/botprofile.vpk，
-      只是不挂 metamod。即使真降级，bot 的难度、名字来源仍是模组那份，
-      不会再退回「机器人 xxx」，只有换肤和插件级 AI 暂停。
-   d. 「仅换肤」模式的自检不会再把你刻意停用的机器人插件搬回来。
+   a. 官方原件归档：第一次见到「不含挂载行」的 gameinfo.gi，就按
+      game/csgo/steam.inf 里的 ClientVersion 存成 data/gameinfo/<build>.gi。
+      exe 里已经带了当前 build 2000951 的那份（26580 字节）。
+   b. 还原按字节写回：不再拿模组模板顶替。模式切换也改成「在原件上
+      增删那两条 Game 挂载行」，增删严格对称、CRLF 原样保留，
+      随时可以逐字节回到原件。
+   c. 防二次污染：如果某个「干净」文件和模组模板一模一样，就不收进
+      原件归档（v2.4.1 留下的那种文件正是它，不能被当成官方）。
+   d. 部署页新增两个按钮：
+        · 修复官匹（写回官方文件）—— 比对并写回原件，顺手清插件运行目录
+        · Steam 校验 CS2 文件 —— 触发 steam://validate/730，让 Steam 重下原件
+      删完之后如果拿不准，点一下「Steam 校验」，几十秒就好。
+   e. 「一键删除全部模组文件」现在会一起清掉 BotController / BotHider /
+      BotVision 这些运行时目录，结果里直接告诉你 gameinfo 是否和原件
+      逐字节一致。
+   f. 写文件的路径换成按字节写（新的 Ledger.put_bytes）：以前用文本写会
+      把 CRLF 归一成 LF，哈希同样对不上。
 
-3) 界面
-   - 兼容性面板新增「真人身份 x.y.z」一项，BotHider 缺失或低于 0.7.2 会亮黄并给出
-     「更新换肤与插件」入口，不再把"残留 BotHider"当成坏事。
-   - 版本号统一显示 v2.4.1（标题 / 侧栏 / 设置页 / 关于）。
-
-实测（RTX 机器，CS2 1.42.0.1 / build 27045800）
-  - 插件组合逐组验证：InventorySimulator 单独、+BotAI/BotBuy/BotState/BotControllerImpl、
-    +BotRandomizer、+BotAimImprover、全量，各自存活 2~5 分钟无崩溃
-  - BotHider 0.7.1 + 全量插件：16~19 秒必崩（tier0.dll+0xbc62c）
-  - BotHider 0.7.2 + 全量插件：连续 5 分钟、bot 正常交战，无崩溃
-  - 隔离逻辑：suspend 后 gameinfo 仍有 overrides/botprofile.vpk、无 addons/metamod，
-    模式自动落到「免插件强化」，cfg 里不再写插件专属 cvar
+3) 实测（CS2 1.42.0.1 / ClientVersion 2000951）
+   - 旧模板 26610 字节 sha 22811f39…，Valve 原件 26580 字节 sha 02e72922…
+     diff 只有一行 cl_interp_parallel
+   - Steam 校验：直接删掉 gameinfo.gi 并重下，官匹恢复
+   - 归档还原：online / boost / skin / withbots 四种模式生成后，
+     把两条挂载删掉都能逐字节回到原件（脚本比对 == True）
+   - 临时目录全流程：带挂载状态点「删除全部」→ 原件逐字节写回、
+     addons 与 overrides 清空、残留目录为 0
 
 仓库
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.4.1   源码即该 tag 下的提交
+  tag: v2.4.2   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.4.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+  CS2 Workbench v2.4.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
   server.py / web/ / tools/  源码
   README.md                  完整说明
   tools/publish.py           一条命令打包 + 发布
 
 已知限制
   - 窗口依赖 WebView2 运行时（Win11 预装；Win10 若缺失会自动退回浏览器）
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.4.1.exe
-  - 自动安装需要能写工作台目录；放在 Program Files 时会装到 %LOCALAPPDATA%
-  - CS2 每次大更新后仍建议点一次「更新换肤与插件」，让运行时跟着游戏走
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.4.2.exe
+  - 官方原件按 build 归档：CS2 大更新后第一次启动会自动收一份新的；
+    如果中途被别的工具改过，点一次「Steam 校验 CS2 文件」即可复位

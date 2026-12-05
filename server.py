@@ -559,6 +559,19 @@ def health(state: dict, paths: dict) -> dict:
     elif gameinfo:
         result["gameinfo"] = "online"
 
+    # 官匹相关：gameinfo.gi 是不是 Valve 原件（VAC 按哈希校验这个文件）
+    result["buildId"] = game_build_id(csgo)
+    try:
+        raw_gi = (csgo / "gameinfo.gi").read_bytes()
+    except OSError:
+        raw_gi = b""
+    official_gi, gi_src = gameinfo_official(csgo)
+    result["gameinfoClean"] = gameinfo_is_clean(raw_gi)
+    result["gameinfoExact"] = bool(official_gi) and raw_gi == official_gi \
+        and gameinfo_source_trusted(gi_src)
+    result["gameinfoSource"] = gi_src
+    result["modResidue"] = [n for n in MOD_RESIDUE_DIRS if (csgo / "addons" / n).is_dir()]
+
     vpk_dir = csgo / "overrides"
     active = vpk_dir / "botprofile.vpk"
     if active.exists():
@@ -769,6 +782,21 @@ class Ledger:
             body = body.replace("\n", newline)
         dst.write_bytes(body.encode("utf-8"))
 
+    def put_bytes(self, dst: Path, data: bytes) -> None:
+        """按字节写文件：gameinfo.gi 这类会被 VAC 校验哈希的文件必须原样落盘。"""
+        self.makedirs(dst.parent)
+        if dst.exists():
+            rel = self.rel(dst)
+            if rel not in self.modified:
+                backup = LEDGER_FILES / rel
+                backup.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(dst, backup)
+                self.modified[rel] = {"rel": rel, "backup": str(backup),
+                                      "at": time.strftime("%Y-%m-%d %H:%M:%S")}
+        else:
+            self.created.add(self.rel(dst))
+        dst.write_bytes(data)
+
     def copy_tree(self, src: Path, dst: Path) -> int:
         count = 0
         for item in src.rglob("*"):
@@ -943,7 +971,14 @@ def install(state: dict, paths: dict) -> dict:
     BACKUP_DIR.mkdir(parents=True, exist_ok=True)
     LEDGER_FILES.mkdir(parents=True, exist_ok=True)
 
-    # 首次部署前保存原始 gameinfo.gi
+    # 部署前先归档官方原件（按 build 存到 data/gameinfo/<build>.gi）。
+    # 之后还原官匹必须按字节写回这份：VAC 会校验 gameinfo.gi 的哈希，
+    # 差一行 cvar 就报「游戏文件无签名或签名无效」。
+    build_id = gameinfo_capture(csgo)
+    if build_id:
+        log(state, f"已归档 CS2 {build_id} 的官方 gameinfo.gi")
+
+    # 首次部署前保存原始 gameinfo.gi（旧路径，留给老台账用）
     original = BACKUP_DIR / "gameinfo.original.gi"
     if not original.exists() and (csgo / "gameinfo.gi").exists():
         shutil.copy2(csgo / "gameinfo.gi", original)
@@ -1126,20 +1161,10 @@ def uninstall(state: dict, paths: dict) -> dict:
         raise RuntimeError("找不到 game/csgo/gameinfo.gi，目录可能不对")
 
     ledger = Ledger(csgo)
-    # 还原前先把官方 gameinfo.gi 读进内存——稍后 backup/ 目录会被整体删掉
-    restore_bytes = b""
-    for candidate in (csgo / "backup" / "Online" / "gameinfo.gi",
-                      PKG_BOT / "backup" / "Online" / "gameinfo.gi",
-                      BACKUP_DIR / "gameinfo.original.gi",
-                      LEDGER_FILES / "gameinfo.gi"):
-        try:
-            if candidate.is_file() and candidate.stat().st_size > 1000:
-                raw = candidate.read_bytes()
-                if b"addons/metamod" not in raw:
-                    restore_bytes = raw
-                    break
-        except OSError:
-            continue
+    # 还原前先把 Valve 原件读进内存（csgo/backup 稍后会被整体删掉）。
+    # 不能再拿模组自带的 backup/Online/gameinfo.gi 顶上：那份比原件多一行
+    # "cl_interp_parallel"，哈希对不上就会被 VAC 判成「文件无签名」。
+    official, official_src = gameinfo_official(csgo)
 
     # 先确保插件处于启用位置（否则 plugins_off 里的文件会漏掉）
     try:
@@ -1198,6 +1223,9 @@ def uninstall(state: dict, paths: dict) -> dict:
         name = Path(rel).name
         if rel.startswith("cfg/") and (name.startswith("wb_") or name.endswith("_server.cfg")):
             continue
+        if rel == "gameinfo.gi":
+            # 单独按官方原件还原；台账里那份备份多半也是被改过的
+            continue
         dst = safe_join(csgo, rel)
         if not dst or not backup or not backup.is_file():
             continue
@@ -1208,18 +1236,44 @@ def uninstall(state: dict, paths: dict) -> dict:
         except OSError as exc:
             log(state, f"还原 {rel} 失败：{exc}", "error")
 
-    # 还原 gameinfo.gi（用前面读出来的官方内容）
+    # 还原 gameinfo.gi：优先写回按字节归档的官方原件
+    gi_path = csgo / "gameinfo.gi"
     restored = False
-    if restore_bytes:
+    if official:
         try:
-            (csgo / "gameinfo.gi").write_bytes(restore_bytes)
+            gi_path.write_bytes(official)
             restored = True
+            log(state, "gameinfo.gi 已还原为"
+                       + ("官方原件" if gameinfo_source_trusted(official_src) else "干净版本")
+                       + f"（{official_src}）")
         except OSError as exc:
             log(state, f"还原 gameinfo.gi 失败：{exc}", "error")
     if not restored:
-        log(state, "没有找到原始 gameinfo.gi 备份，请用 Steam「验证文件完整性」修复", "error")
-    else:
-        log(state, "gameinfo.gi 已还原为无 metamod 挂载的官方版本")
+        # 没归档到原件：至少把两条挂载删掉，剩下交给 Steam 校验
+        try:
+            text = gameinfo_drop_item(gameinfo_drop_item(read_text(gi_path),
+                                                         "csgo/addons/metamod"),
+                                      "csgo/overrides/botprofile.vpk")
+            if text:
+                gi_path.write_bytes(text.encode("utf-8"))
+                restored = True
+                log(state, "已去掉 gameinfo 挂载，但没有官方原件可比对："
+                           "进官匹前请点「Steam 校验 CS2 文件」", "error")
+        except OSError as exc:
+            log(state, f"改写 gameinfo.gi 失败：{exc}", "error")
+    if not restored:
+        log(state, "没有找到官方 gameinfo.gi，请用 Steam「验证文件完整性」修复", "error")
+
+    try:
+        current = gi_path.read_bytes()
+    except OSError:
+        current = b""
+    # exact = 与归档原件逐字节一致（官匹一定过）；clean = 至少没有挂载行
+    exact = bool(official) and current == official and gameinfo_source_trusted(official_src)
+    clean = gameinfo_is_clean(current)
+    if clean and not exact:
+        log(state, "gameinfo.gi 已不含挂载行，但没归档到官方原件可比对："
+                   "如果官匹仍提示「文件无签名」，点「Steam 校验 CS2 文件」重下一份", "error")
 
     # addons 下还有 Metamod 插件（BotController / BotHider / BotVision…），
     # 按台账判断是否是我们写入的，是就一并清掉
@@ -1245,6 +1299,23 @@ def uninstall(state: dict, paths: dict) -> dict:
             except Exception as exc:  # noqa: BLE001
                 log(state, f"删除 {rel} 失败：{exc}", "error")
 
+    # 插件运行时自己建的数据目录（logs / config.json / gamedata.json），台账里没有
+    for name in MOD_RESIDUE_DIRS:
+        target = addons / name
+        if not target.is_dir():
+            continue
+        try:
+            for item in target.rglob("*"):
+                if item.is_file():
+                    removed_files += 1
+                    try:
+                        freed += item.stat().st_size
+                    except OSError:
+                        pass
+            shutil.rmtree(target)
+        except Exception as exc:  # noqa: BLE001
+            log(state, f"删除 addons/{name} 失败：{exc}", "error")
+
     # 清空 addons 目录（如果只剩空壳）
     if addons.is_dir():
         for leftover in list(addons.iterdir()):
@@ -1268,6 +1339,11 @@ def uninstall(state: dict, paths: dict) -> dict:
         "restoredFiles": restored_files,
         "freedMb": round(freed / 1048576, 1),
         "restoredGameinfo": restored,
+        "gameinfoExact": exact,
+        "gameinfoClean": clean,
+        "gameinfoSource": official_src,
+        "buildId": game_build_id(csgo),
+        "needsSteamVerify": not exact,
         "leftovers": leftovers,
     }
 
@@ -1275,45 +1351,304 @@ def uninstall(state: dict, paths: dict) -> dict:
 def verify_clean(paths: dict) -> dict:
     csgo: Path | None = paths["csgo"]
     if not csgo:
-        return {"clean": False, "issues": ["未找到 CS2 目录"]}
+        return {"clean": False, "issues": ["未找到 CS2 目录"], "gameinfoExact": False}
     issues = []
     gameinfo = csgo / "gameinfo.gi"
+    official, source = gameinfo_official(csgo)
+    exact = False
     if not gameinfo.exists():
         issues.append("gameinfo.gi 缺失")
     else:
-        text = read_text(gameinfo)
-        if "addons/metamod" in text:
+        try:
+            raw = gameinfo.read_bytes()
+        except OSError:
+            raw = b""
+        text = raw.decode("utf-8", "ignore")
+        exact = bool(official) and raw == official
+        has_meta = "addons/metamod" in text
+        has_override = "csgo/overrides/" in text
+        if has_meta:
             issues.append("gameinfo.gi 仍挂载 metamod")
-        if "csgo/overrides/" in text:
+        if has_override:
             issues.append("gameinfo.gi 仍引用 overrides")
+        if not has_meta and not has_override and not exact:
+            issues.append("gameinfo.gi 与官方原件不一致（官匹会报「文件无签名」，点「Steam 校验 CS2 文件」）")
     for entry in OWNED_ENTRIES:
         if (csgo / entry).exists():
             issues.append(f"仍存在 {entry}")
+    for name in MOD_RESIDUE_DIRS:
+        if (csgo / "addons" / name).is_dir():
+            issues.append(f"仍存在 addons/{name}")
     for cfg in (csgo / "cfg").glob("wb_*.cfg"):
         issues.append(f"仍存在 cfg/{cfg.name}")
-    return {"clean": not issues, "issues": issues}
+    return {"clean": not issues, "issues": issues,
+            "gameinfoExact": exact, "gameinfoSource": source}
+
+
+def open_steam_validate(app_id: str = "730") -> None:
+    """调起 Steam 的本地文件校验（会把被改过的 gameinfo.gi 重下一份）。"""
+    url = f"steam://validate/{app_id}"
+    if os.name == "nt":
+        try:
+            os.startfile(url)  # noqa: S606
+            return
+        except OSError:
+            pass
+    webbrowser.open(url)
+
+
+def repair_online(state: dict, paths: dict) -> dict:
+    """官匹修复：gameinfo.gi 写回 Valve 原件 + 清掉插件运行残留。"""
+    csgo: Path | None = paths["csgo"]
+    if not csgo:
+        raise RuntimeError("没有找到 CS2 安装目录")
+    steps: list[str] = []
+    gi_path = csgo / "gameinfo.gi"
+    official, source = gameinfo_official(csgo)
+    try:
+        raw = gi_path.read_bytes()
+    except OSError:
+        raw = b""
+    if official and raw != official:
+        gi_path.write_bytes(official)
+        steps.append(f"gameinfo.gi 已写回官方原件（{source}）")
+    elif not official:
+        text = read_text(gi_path)
+        stripped = text
+        for item in GAMEINFO_MOD_ITEMS:
+            stripped = gameinfo_drop_item(stripped, item)
+        if stripped and stripped != text:
+            gi_path.write_bytes(stripped.encode("utf-8"))
+            steps.append("gameinfo.gi 已去掉模组挂载（没归档到原件，建议再校验一次）")
+
+    addons = csgo / "addons"
+    removed = 0
+    for name in MOD_RESIDUE_DIRS:
+        target = addons / name
+        if target.is_dir():
+            shutil.rmtree(target, ignore_errors=True)
+            removed += 1
+    if removed:
+        steps.append(f"清掉 {removed} 个插件运行目录")
+    if addons.is_dir():
+        try:
+            if not any(addons.iterdir()):
+                addons.rmdir()
+        except OSError:
+            pass
+
+    try:
+        raw_now = gi_path.read_bytes()
+    except OSError:
+        raw_now = b""
+    # exact = 与归档原件逐字节一致（官匹一定过）；clean = 至少没有挂载行
+    exact = bool(official) and raw_now == official and gameinfo_source_trusted(source)
+    clean = gameinfo_is_clean(raw_now)
+    leftovers = [e for e in OWNED_ENTRIES if (csgo / e).exists()]
+    if exact:
+        steps.append("gameinfo.gi 与官方原件逐字节一致，可以直接进官匹")
+    elif clean:
+        steps.append("gameinfo.gi 已不含挂载，但和归档原件不一致：点「Steam 校验 CS2 文件」再确认")
+    else:
+        steps.append("gameinfo.gi 仍是模组版本，点「Steam 校验 CS2 文件」重下一份")
+    if leftovers:
+        steps.append("还有残留：" + "、".join(leftovers) + "，先点「一键删除全部模组文件」")
+    log(state, "官匹修复：" + ("；".join(steps) if steps else "本来就是干净的"))
+    return {"steps": steps, "exact": exact, "clean": clean, "source": source,
+            "buildId": game_build_id(csgo), "leftovers": leftovers,
+            "needsSteamVerify": not exact}
 
 
 # --------------------------------------------------------------------------
 # 模式 / 难度
 # --------------------------------------------------------------------------
 
-def gameinfo_text(kind: str) -> str:
-    if kind == "online":
-        # 优先用模组自带的「在线原版」模板（保证不含 metamod 挂载）
-        text = read_text(PKG_BOT / "backup" / "Online" / "gameinfo.gi")
+# --------------------------------------------------------------------------
+# gameinfo 官方原件
+# --------------------------------------------------------------------------
+# 官匹（VAC）按哈希校验 csgo/gameinfo.gi。旧版「一键删除全部模组文件」写回的是
+# 模组自带的 backup/Online/gameinfo.gi，而那份模板比 Valve 原件多一行
+# "cl_interp_parallel" "1"（30 字节），哈希对不上就直接报
+# 「系统检测到您的一些游戏文件无签名或签名无效，您将无法加入 VAC 安全服务器」。
+# 现在改法：每台机器见过的「干净 gameinfo」按 build 号归档成原件，
+# 还原时按字节写回；模式切换只在原件上增删我们自己的挂载行。
+
+GAMEINFO_MOD_ITEMS = ("csgo/addons/metamod", "csgo/overrides/botprofile.vpk")
+
+# 插件运行时自己建的目录（日志 / config / gamedata），不在台账里，删模组时要单独清
+MOD_RESIDUE_DIRS = ("BotController", "BotHider", "BotVision",
+                    "BotAimImprover", "BotRandomizer", "BotState", "BotBuy")
+
+
+def game_build_id(csgo: Path | None) -> str:
+    """CS2 的 ClientVersion（例如 2000951），gameinfo 原件按它归档。"""
+    text = read_text(csgo / "steam.inf") if csgo else ""
+    found = re.search(r"ClientVersion=(\S+)", text or "")
+    return found.group(1) if found else ""
+
+
+def gameinfo_dir() -> Path:
+    return DATA_DIR / "gameinfo"
+
+
+def gameinfo_is_clean(text: "str | bytes") -> bool:
+    """不含任何模组挂载 = Valve 原件（至少没被动过挂载）。"""
+    if isinstance(text, bytes):
+        text = text.decode("utf-8", "ignore")
+    if not text or len(text) < 1000:
+        return False
+    return not any(item in text for item in GAMEINFO_MOD_ITEMS)
+
+
+def gameinfo_cache_file(csgo: Path | None, build: str = "") -> Path:
+    build = build or game_build_id(csgo)
+    return gameinfo_dir() / f"{build or 'unknown'}.gi"
+
+
+def gameinfo_is_mod_template(raw: bytes) -> bool:
+    """和模组自带模板一模一样 = 多半是旧版「还原官方」留下的，不能当 Valve 原件。
+
+    v2.4.1 就是把 backup/Online/gameinfo.gi（比原件多一行 cl_interp_parallel）
+    写回去，才让官匹报「文件无签名」。这种文件不能进原件归档，否则会二次污染。
+    """
+    if not raw:
+        return False
+    for name in ("Online", "WithBots"):
+        item = PKG_BOT / "backup" / name / "gameinfo.gi"
+        try:
+            tpl = item.read_bytes()
+        except OSError:
+            continue
+        if tpl == raw:
+            return True
+        text = tpl.decode("utf-8", "ignore")
+        for mark in GAMEINFO_MOD_ITEMS:
+            text = gameinfo_drop_item(text, mark)
+        if text.encode("utf-8") == raw:
+            return True
+    return False
+
+
+def gameinfo_capture(csgo: Path | None, force: bool = False) -> str:
+    """看到一个干净的 gameinfo.gi 就按当前 build 归档成官方原件，返回 build 号。"""
+    if not csgo:
+        return ""
+    try:
+        raw = (csgo / "gameinfo.gi").read_bytes()
+    except OSError:
+        return ""
+    if not gameinfo_is_clean(raw) or gameinfo_is_mod_template(raw):
+        return ""
+    build = game_build_id(csgo)
+    dst = gameinfo_cache_file(csgo, build)
+    try:
+        if force or not dst.exists():
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dst.with_suffix(".tmp")
+            tmp.write_bytes(raw)
+            os.replace(tmp, dst)
+    except OSError:
+        return ""
+    return build
+
+
+def gameinfo_official(csgo: Path | None) -> tuple[bytes, str]:
+    """返回 (官方原件字节, 来源)。优先当前 build 的归档，其次当前干净文件，最后旧归档。"""
+    if not csgo:
+        return b"", ""
+    build = game_build_id(csgo)
+    cached = gameinfo_cache_file(csgo, build)
+    if cached.is_file():
+        try:
+            raw = cached.read_bytes()
+            if gameinfo_is_clean(raw):
+                return raw, f"归档原件 {build or '?'}"
+        except OSError:
+            pass
+    try:
+        raw = (csgo / "gameinfo.gi").read_bytes()
+    except OSError:
+        raw = b""
+    if gameinfo_is_clean(raw):
+        try:
+            dst = gameinfo_cache_file(csgo, build)
+            if not dst.exists() and not gameinfo_is_mod_template(raw):
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(raw)
+        except OSError:
+            pass
+        return raw, "当前文件（未比对）"
+    try:
+        for item in sorted(gameinfo_dir().glob("*.gi")):
+            raw = item.read_bytes()
+            if gameinfo_is_clean(raw):
+                return raw, f"旧归档 {item.stem}（与当前 build {build or '?'} 不一致）"
+    except OSError:
+        pass
+    return b"", ""
+
+
+def gameinfo_source_trusted(source: str) -> bool:
+    """只有按 build 归档过的原件才算「逐字节可信」；当前文件可能本身就是旧模板。"""
+    return source.startswith("归档原件")
+
+
+def _gameinfo_nl(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+def gameinfo_add_item(text: str, item: str) -> str:
+    """在 SearchPaths 里补一条 Game 挂载，保留原文件的换行风格。"""
+    if item in text:
+        return text
+    nl = _gameinfo_nl(text)
+    lines = text.split(nl)
+    anchor = None
+    for i, line in enumerate(lines):
+        stripped = line.strip()
+        if stripped.startswith("Game") and "core" in stripped:
+            anchor = i
+            break
+    if anchor is None:
+        return text
+    lines.insert(anchor + 1, f"\t\t\tGame\t{item}")
+    return nl.join(lines)
+
+
+def gameinfo_drop_item(text: str, item: str) -> str:
+    """删掉某条挂载行，其它字节原样保留（与 add 严格对称，可还原到原件）。"""
+    if item not in text:
+        return text
+    nl = _gameinfo_nl(text)
+    lines = [line for line in text.split(nl)
+             if not (item in line and line.strip().startswith("Game"))]
+    return nl.join(lines)
+
+
+def gameinfo_text(kind: str, csgo: Path | None = None) -> str:
+    """按模式生成 gameinfo.gi：以 Valve 原件为底，只增删我们自己的两条挂载。"""
+    wants = {
+        "online": (),
+        "boost": ("csgo/overrides/botprofile.vpk",),
+        "skin": ("csgo/addons/metamod",),
+        "withbots": ("csgo/overrides/botprofile.vpk", "csgo/addons/metamod"),
+    }.get(kind, ())
+    raw, _source = gameinfo_official(csgo)
+    if raw:
+        text = raw.decode("utf-8", "ignore")
+    else:
+        # 没抓到原件：只能用模组模板兜底（可能和当前 CS2 的原件差几个字节，
+        # 挂着模组没关系，但还原官匹时必须走 Steam 校验）
+        name = "Online" if kind == "online" else "WithBots"
+        text = read_text(PKG_BOT / "backup" / name / "gameinfo.gi")
         if not text:
             text = read_text(BACKUP_DIR / "gameinfo.original.gi")
-    else:
-        text = read_text(PKG_BOT / "backup" / "WithBots" / "gameinfo.gi")
-    if not text:
-        raise RuntimeError("找不到 gameinfo.gi 模板（请先重新部署模组）")
-    if kind == "skin":
-        text = re.sub(r"[ \t]*Game[ \t]+csgo/overrides/botprofile\.vpk[ \t]*\r?\n(?:[ \t]*\r?\n)?", "", text)
-    elif kind == "boost":
-        # 免插件强化：保留 botprofile.vpk 覆盖，只摘掉 metamod 挂载。
-        # botprofile.db 与 scripts/ai/* 由引擎的虚拟文件系统直接读取，不需要任何插件。
-        text = re.sub(r"[ \t]*Game[ \t]+csgo/addons/metamod[ \t]*\r?\n(?:[ \t]*\r?\n)?", "", text)
+        if not text:
+            raise RuntimeError("找不到 gameinfo.gi 原件，也无法读取模组模板（请用 Steam 校验游戏文件）")
+    for item in GAMEINFO_MOD_ITEMS:
+        text = gameinfo_drop_item(text, item)
+    for item in wants:
+        text = gameinfo_add_item(text, item)
     return text
 
 
@@ -1357,7 +1692,8 @@ def set_mode(state: dict, paths: dict, mode: str) -> None:
         raise RuntimeError("没有找到 CS2 目录")
     kind = MODES[mode]["gameinfo"]
     ledger = Ledger(csgo)
-    ledger.put_text(csgo / "gameinfo.gi", gameinfo_text(kind))
+    text = gameinfo_text(kind, csgo)
+    ledger.put_bytes(csgo / "gameinfo.gi", text.encode("utf-8"))
     ledger.save()
     if mode == "skin":
         set_plugins_enabled(state, paths, False)
@@ -1833,7 +2169,7 @@ def _ensure_gameinfo(state: dict, paths: dict, ledger: Ledger, fixed: list, miss
         text = read_text(target)
         if "csgo/addons/metamod" in text or "csgo/overrides/botprofile.vpk" not in text:
             try:
-                ledger.put_text(target, gameinfo_text("boost"))
+                ledger.put_bytes(target, gameinfo_text("boost", csgo).encode("utf-8"))
                 fixed.append("gameinfo 切到免插件强化挂载")
             except Exception as exc:  # noqa: BLE001
                 missing.append(f"gameinfo 模板（{exc}）")
@@ -1848,7 +2184,7 @@ def _ensure_gameinfo(state: dict, paths: dict, ledger: Ledger, fixed: list, miss
         need = not has_meta or (kind == "withbots" and "csgo/overrides/botprofile.vpk" not in text)
         if need:
             try:
-                ledger.put_text(target, gameinfo_text(kind))
+                ledger.put_bytes(target, gameinfo_text(kind, csgo).encode("utf-8"))
                 fixed.append("gameinfo 恢复模组挂载")
             except Exception as exc:  # noqa: BLE001
                 missing.append(f"gameinfo 模板（{exc}）")
@@ -1988,8 +2324,12 @@ def ensure_ready(state: dict, paths: dict, repair: bool = True, quiet: bool = Fa
     fixed: list[str] = []
     missing: list[str] = []
     ledger = Ledger(csgo)
-    steps = (_ensure_gameinfo, _ensure_addons, _ensure_plugins, _ensure_plugins_compat,
-             _ensure_bothider, _ensure_difficulty)
+    # 「在线原版」模式 = 用户要打官匹（可能刚点过「一键删除全部模组文件」）。
+    # 这时候只校准 gameinfo，绝不能把 metamod / 插件 / cfg 又装回去。
+    online = (state.get("mode") or "") == "online"
+    steps = (_ensure_gameinfo,) if online else (
+        _ensure_gameinfo, _ensure_addons, _ensure_plugins, _ensure_plugins_compat,
+        _ensure_bothider, _ensure_difficulty)
     for step in steps:
         try:
             step(state, paths, ledger, fixed, missing)
@@ -1997,12 +2337,13 @@ def ensure_ready(state: dict, paths: dict, repair: bool = True, quiet: bool = Fa
             missing.append(f"{step.__name__}: {exc}")
     if fixed:
         ledger.save()
-    try:
-        sync = sync_bot_cfg(state, paths)
-        if sync.get("ok") and not (csgo / "cfg" / "wb_match.cfg").exists():
-            write_cfgs(state, paths)
-    except Exception as exc:  # noqa: BLE001
-        missing.append(f"cfg 同步: {exc}")
+    if not online:
+        try:
+            sync = sync_bot_cfg(state, paths)
+            if sync.get("ok") and not (csgo / "cfg" / "wb_match.cfg").exists():
+                write_cfgs(state, paths)
+        except Exception as exc:  # noqa: BLE001
+            missing.append(f"cfg 同步: {exc}")
     result = {"ok": not missing, "fixed": fixed, "missing": missing,
               "at": time.strftime("%H:%M:%S")}
     state["selfCheck"] = result
@@ -2274,7 +2615,8 @@ def launch(state: dict, paths: dict, use_steam: bool = True) -> dict:
     check = ensure_ready(state, paths, repair=True, quiet=True)
     if check.get("missing") and state.get("mode") != "boost":
         raise RuntimeError("环境不完整：" + "、".join(check["missing"]) + "；请先点「安装 / 更新模组」")
-    write_cfgs(state, paths)
+    if state.get("mode") != "online":
+        write_cfgs(state, paths)
     if state["mode"] in ("offline", "boost") and state.get("difficulty"):
         vpk = paths["csgo"] / "overrides" / "botprofile.vpk"
         level = paths["csgo"] / "overrides" / state["difficulty"] / "botprofile.vpk"
@@ -2304,7 +2646,7 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.4.1"
+APP_VERSION = "2.4.2"
 
 # CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
 #   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；
@@ -2477,28 +2819,33 @@ def ensure_gameinfo_mounts(csgo: Path, ledger: "Ledger | None" = None,
     path = csgo / "gameinfo.gi"
     if not path.exists():
         return []
-    text = path.read_text(encoding="utf-8", errors="ignore")
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return []
     wanted = ["csgo/addons/metamod"]
     if with_botprofile:
         wanted.insert(0, "csgo/overrides/botprofile.vpk")
-    missing = [item for item in wanted if item not in text]
-    if not missing:
+    if all(item in text for item in wanted):
         return []
 
-    lines = text.splitlines()
-    anchor = next((i for i, line in enumerate(lines)
-                   if line.strip().startswith("Game") and "core" in line), None)
-    if anchor is None:
+    new_text = text
+    added = []
+    for item in wanted:
+        if item in new_text:
+            continue
+        patched = gameinfo_add_item(new_text, item)
+        if patched != new_text:
+            new_text = patched
+            added.append(item)
+    if not added:
         return []
-    for item in missing:
-        lines.insert(anchor + 1, f"\t\t\tGame\t{item}")
-        anchor += 1
-    new_text = "\n".join(lines) + "\n"
+    # 按字节写回：这个文件会被 VAC 校验哈希，换行风格不能变（\r\n → \n 也会失配）
     if ledger is not None:
-        ledger.put_text(path, new_text)
+        ledger.put_bytes(path, new_text.encode("utf-8"))
     else:
-        path.write_text(new_text, encoding="utf-8")
-    return missing
+        path.write_bytes(new_text.encode("utf-8"))
+    return added
 
 
 def mod_build() -> dict:
@@ -2719,27 +3066,19 @@ def suspend_mods(state: dict, paths: dict, reason: str = "") -> dict:
         raise RuntimeError("没有找到 CS2 安装目录")
     target = csgo / "gameinfo.gi"
     try:
-        text = gameinfo_text("boost")
+        text = gameinfo_text("boost", csgo)
     except Exception:
         text = ""
     if not text or "addons/metamod" in text:
         # 兜底：直接按行删掉 metamod 挂载，别退回到连 overrides 一起丢的在线模板
         try:
-            current = read_text(target)
-            text = re.sub(r"[ \t]*Game[ \t]+csgo/addons/metamod[ \t]*\r?\n(?:[ \t]*\r?\n)?",
-                          "", current, flags=re.I)
+            text = gameinfo_drop_item(read_text(target), "csgo/addons/metamod")
         except Exception:  # noqa: BLE001
             text = ""
     if not text:
         raise RuntimeError("找不到可用的 gameinfo 模板，请用 Steam「验证文件完整性」修复")
-    newline = "\n"
-    try:
-        if "\r\n" in target.read_bytes().decode("utf-8", "ignore"):
-            newline = "\r\n"
-    except OSError:
-        pass
     ledger = Ledger(csgo)
-    ledger.put_text(target, text, newline=newline)
+    ledger.put_bytes(target, text.encode("utf-8"))
     ledger.save()
     guard = state.setdefault("guard", {})
     guard["suspended"] = True
@@ -3678,6 +4017,24 @@ class Handler(BaseHTTPRequestHandler):
             log(state, "环境校验：" + ("干净，可以安全进入在线对局" if result["clean"] else "仍有残留 → " + "；".join(result["issues"])))
             return result
 
+        if route == "/api/online/repair":
+            result = repair_online(state, paths)
+            return result
+
+        if route == "/api/steam/validate":
+            csgo = paths.get("csgo")
+            build = game_build_id(csgo) if csgo else ""
+            cache = gameinfo_cache_file(csgo, build)
+            try:
+                if cache.exists():
+                    cache.unlink()  # 让校验后的新文件重新归档
+            except OSError:
+                pass
+            open_steam_validate()
+            log(state, "已让 Steam 校验 CS2 文件：等右下角校验跑完，"
+                       "gameinfo.gi 会重下一份官方原件，之后直接进官匹")
+            return {"build": build, "steam": "steam://validate/730"}
+
         if route == "/api/repair":
             result = ensure_ready(state, paths, repair=True)
             write_cfgs(state, paths)
@@ -4154,9 +4511,12 @@ def main() -> None:
         state = load_state()
         paths = resolve_paths(state)
         if paths["csgo"]:
-            hydrate_from_bot_cfg(state, paths)
+            # 在线原版模式（多半刚删完模组打官匹）：只校准 gameinfo，不写 cfg
+            if (state.get("mode") or "") != "online":
+                hydrate_from_bot_cfg(state, paths)
             ensure_ready(state, paths, repair=True)
-            write_cfgs(state, paths)
+            if (state.get("mode") or "") != "online":
+                write_cfgs(state, paths)
         save_state(state)
     except Exception:
         pass

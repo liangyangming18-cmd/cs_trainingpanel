@@ -230,7 +230,7 @@ function renderRail() {
   $("#rail-path").textContent = PATHS.csgo || "未定位安装目录";
   $("#top-mode").textContent = (META.modes[S.mode] || {}).label || S.mode;
   $("#top-diff").textContent = (META.difficulty[S.difficulty] || S.difficulty) + " 难度";
-  const ver = META.app ? "v" + META.app : "v2.4.1";
+  const ver = META.app ? "v" + META.app : "v2.4.2";
   const bv = $("#brand-ver");
   if (bv) bv.textContent = ver;
   document.title = `CS2 Workbench ${ver}`;
@@ -491,7 +491,9 @@ function renderCompat() {
     `换肤 ${(c.invsim && c.invsim.pkg) || "?"}${c.invsim && c.invsim.pkgPresent && !c.invsim.synced ? "（待更新）" : ""}`,
     `真人身份 ${c.botHiderVersion || "未装"}${c.botHiderVersion && c.minBotHider && verCmp(c.botHiderVersion, c.minBotHider) < 0 ? "（需 0.7.2+）" : ""}`,
     boostOn ? "运行时：免插件强化" : c.suspended ? "模组已挂起" : c.mounts && c.mounts.metamod === false ? "Metamod 未挂载" : "模组已挂载",
-    `工作台 v${c.app || META.app || "2.4.1"}`,
+    S.mode === "online" ? (HEALTH.gameinfoExact ? "官匹：官方原件"
+      : HEALTH.gameinfoClean ? "官匹：待比对" : "官匹：文件已改动") : "",
+    `工作台 v${c.app || META.app || "2.4.2"}`,
   ].filter(Boolean);
   $("#compat-ver").textContent = bits.join(" · ");
 }
@@ -935,7 +937,7 @@ function fmtSize(bytes) {
 }
 
 function renderSettings() {
-  const cur = (META && META.app) || "2.4.1";
+  const cur = (META && META.app) || "2.4.2";
   const curEl = $("#ver-current");
   if (curEl) curEl.textContent = "v" + cur;
 
@@ -1199,7 +1201,7 @@ function renderActionbar() {
   const modeLabel = (META.modes[S.mode] || {}).label || S.mode;
   $("#ab-mode").textContent = modeLabel;
   const m = S.match;
-  const ver = META.app ? "v" + META.app : "v2.4.1";
+  const ver = META.app ? "v" + META.app : "v2.4.2";
   $("#ab-meta").textContent =
     `${m.map} · ${(META.gamemodes[m.gamemode] || {}).label || m.gamemode} · ${META.difficulty[S.difficulty] || S.difficulty} · -insecure · ${ver}`;
   renderHero();
@@ -1645,21 +1647,48 @@ function bind() {
     btn.disabled = false;
     if (!data) return;
     const r = data.result;
+    const giLine = r.gameinfoExact
+      ? `<div class="ok-line">gameinfo.gi：与 Valve 原件逐字节一致（build ${esc(r.buildId || "?")}，可直接进官匹）</div>`
+      : `<div>gameinfo.gi：${r.gameinfoClean ? "已去掉模组挂载" : "仍是模组版本"}${
+        r.restoredGameinfo ? "" : "，也没能找到可还原的原件"} —— 没能比对到官方原件，进官匹若报「文件无签名」就点下面「Steam 校验 CS2 文件」</div>`;
     $("#clean-result").innerHTML = `
       <div class="ok-line">已删除 ${r.removedFiles} 个模组文件，释放约 ${r.freedMb} MB</div>
-      <div>游戏本体文件：还原 ${r.restoredFiles} 个（cfg / gameinfo.gi）</div>
-      <div>gameinfo.gi：${r.restoredGameinfo ? "已还原为官方版本" : "未找到备份，请用 Steam 验证完整性"}</div>
+      <div>游戏本体文件：还原 ${r.restoredFiles} 个（cfg）</div>
+      ${giLine}
       ${r.leftovers.length ? `<ul>${r.leftovers.map((x) => `<li>仍存在 ${esc(x)}</li>`).join("")}</ul>` : "<div>没有残留目录。</div>"}
       <div>现在可以从 Steam 正常启动 CS2，启动项里不要再带 -insecure。</div>`;
     applyState(data.state);
-    toast("已清理完成，可以正常进在线对局");
+    toast(r.gameinfoExact ? "已清理完成，可以正常进官匹" : "已清理完成，建议再点一次「Steam 校验 CS2 文件」");
+  });
+  $("#clean-fix-online").addEventListener("click", async () => {
+    const btn = $("#clean-fix-online");
+    btn.disabled = true;
+    const data = await api("/api/online/repair", {});
+    btn.disabled = false;
+    if (!data) return;
+    const r = data.result;
+    $("#clean-result").innerHTML = `
+      <div class="${r.exact ? "ok-line" : ""}">${r.exact
+        ? `官匹已就绪：gameinfo.gi 与官方原件一致（build ${esc(r.buildId || "?")}）`
+        : "还没有可比对的官方原件，建议跑一次 Steam 校验"}</div>
+      <ul>${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
+    applyState(data.state);
+    toast(r.exact ? "官匹已修复" : "已清掉挂载，建议 Steam 校验一次");
+  });
+  $("#clean-steam-verify").addEventListener("click", async () => {
+    const data = await api("/api/steam/validate", {});
+    if (!data) return;
+    $("#clean-result").innerHTML = `
+      <div class="ok-line">已让 Steam 校验 CS2 文件（build ${esc(data.result.build || "?")}）</div>
+      <div>等 Steam 右下角校验跑完再启动游戏；跑完回来点「校验是否干净」确认。</div>`;
+    toast("Steam 正在校验 CS2 文件");
   });
   $("#clean-verify").addEventListener("click", async () => {
     const data = await api("/api/verify", {});
     if (!data) return;
     const r = data.result;
     $("#clean-result").innerHTML = r.clean
-      ? `<div class="ok-line">校验通过：没有模组残留，gameinfo.gi 未被修改。</div>`
+      ? `<div class="ok-line">校验通过：没有模组残留，gameinfo.gi ${r.gameinfoExact ? "与官方原件一致，可以进官匹" : "已无挂载（未比对到原件）"}。</div>`
       : `<div>发现 ${r.issues.length} 处残留：</div><ul>${r.issues.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>`;
     applyState(data.state);
   });

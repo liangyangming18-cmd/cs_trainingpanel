@@ -1,4 +1,4 @@
-# CS2 WORKBENCH v2.4.1
+# CS2 WORKBENCH v2.4.2
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
@@ -6,7 +6,17 @@
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
 - 界面：原生 HTML/CSS/JS，Windows 11 Fluent 风格（Mica 分层、8px 圆角、Segoe UI Variable、跟随系统明暗）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v2.4.1**（程序名就是 `CS2 Workbench v2.4.1.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v2.4.2**（程序名就是 `CS2 Workbench v2.4.2.exe`，界面左上角与底部命令栏同步显示）
+
+### v2.4.2 改了什么（删完模组进不了官匹：游戏文件无签名）
+
+| 改动 | 说明 |
+| --- | --- |
+| **真凶是 gameinfo.gi** | 点完「一键删除全部模组文件」后进官匹会弹「系统检测到您的一些游戏文件无签名或签名无效」。原因：旧版写回的是模组自带的 `backup/Online/gameinfo.gi`，它比 Valve 原件多一行 `"cl_interp_parallel" "1"`（30 字节）。VAC 按哈希校验这个文件，差一个字节就拒绝进 VAC 服务器 |
+| **官方原件按 build 归档** | 见到「不含挂载行」的 `gameinfo.gi` 就以 `steam.inf` 的 `ClientVersion` 存成 `data/gameinfo/<build>.gi`（包里已带 2000951 那份，26580 字节） |
+| **按字节还原** | 删除全部 / 切换模式都不再写模板，而是在原件上增删那两条挂载行，`CRLF` 原样保留、增删可逆；还原后与原件逐字节一致 |
+| **两个新按钮** | 「修复官匹（写回官方文件）」`POST /api/online/repair`、「Steam 校验 CS2 文件」`POST /api/steam/validate`（`steam://validate/730`） |
+| **残留补齐** | `addons/BotController|BotHider|BotVision` 是插件运行时自建目录（logs/config/gamedata），以前不在台账里，现在一并清掉 |
 
 ### v2.4.1 改了什么（换肤 / 强化人机恢复，bot 名字与头像回到真人）
 
@@ -108,7 +118,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 ## 一、启动
 
-双击 **`CS2 Workbench v2.4.1.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
+双击 **`CS2 Workbench v2.4.2.exe`**，大约 10–20 秒后弹出**程序自己的窗口**（不需要、也不会打开 Edge）。
 > 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
 - 单文件，不需要装 Python；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
@@ -134,7 +144,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 不用 `schtasks` / 计划任务，不用管理员权限，也不会往系统里塞服务。判断是否真的独立了：
 
 ```powershell
-Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.4.1.exe'" |
+Get-CimInstance Win32_Process -Filter "Name='CS2 Workbench v2.4.2.exe'" |
   Select-Object ProcessId, ParentProcessId
 # 第一层父进程应该是 explorer.exe
 ```
@@ -188,7 +198,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 插件的部分（战术配合、买枪逻辑、投掷物、服务器端换肤）绕不开 Metamod + CSSharp，只能等上游适配；工作台会在「运行时与兼容性」里说明，并提供「检查模组更新 → 恢复完整模组」。
 
-**要打官方匹配，不要只用「恢复正常在线模式」——请到「清理」页点「一键删除全部模组文件」**，它会把整个 `addons/` 和 `overrides/` 移走，并把被模组覆盖过的 `cfg/gamemode_*.cfg`、`gameinfo.gi` 还原成官方内容。
+**要打官方匹配，不要只用「恢复正常在线模式」——请到「清理」页点「一键删除全部模组文件」**，它会把整个 `addons/` 和 `overrides/` 移走，并把被模组覆盖过的 `cfg/gamemode_*.cfg` 从台账还原、把 `gameinfo.gi` 按字节写回 Valve 原件（官匹按哈希校验它，差一字节就会报「文件无签名」）。
 
 ---
 
@@ -286,11 +296,17 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 **一键删除全部模组文件**
 
-1. 删除 `addons/metamod`、`addons/counterstrikesharp`、`addons/BotController|BotHider|BotVision`、`overrides/`、`backup/`
-2. 删除 `cfg/wb_match.cfg`、`cfg/wb_inmatch.cfg`、`cfg/gamemode_*_server.cfg`
-3. 把被模组覆盖过的本体文件（`cfg/gamemode_*.cfg` 等）从台账备份还原
-4. 把 `gameinfo.gi` 换回不含 `addons/metamod` 的官方版本
-5. 顺手清理空目录，最后给出「还剩下什么」
+1. 删除 `addons/metamod`、`addons/counterstrikesharp`、`overrides/`、`backup/`
+2. 顺手清掉插件运行时自建的 `addons/BotController`、`addons/BotHider`、`addons/BotVision`（logs / config.json / gamedata.json）
+3. 删除 `cfg/wb_match.cfg`、`cfg/wb_inmatch.cfg`、`cfg/gamemode_*_server.cfg`
+4. 把被模组覆盖过的本体文件（`cfg/gamemode_*.cfg` 等）从台账备份还原
+5. 把 `gameinfo.gi` **按字节写回 Valve 原件**（`data/gameinfo/<build>.gi`），并告诉你是否与原件逐字节一致
+6. 清理空目录，最后给出「还剩下什么」
+
+删完如果结果里提示「没能比对到官方原件」，或者进官匹仍弹「游戏文件无签名或签名无效」，点同页的：
+
+- **修复官匹（写回官方文件）** —— 比对并写回原件，顺手清插件运行目录（`POST /api/online/repair`）
+- **Steam 校验 CS2 文件** —— 触发 `steam://validate/730`，让 Steam 重下一份 `gameinfo.gi`（`POST /api/steam/validate`）
 
 **重新导入模组**：按台账重新写入全部文件，并切回「离线人机」，随时可以再练。
 
@@ -298,8 +314,9 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 - 所有操作都在 `ledger.json` 里有记录，只删自己写进去的东西；`pak01_*.vpk`、`bin/`、`maps/` 这些本体文件不碰
 - 删除前会二次确认；执行前建议先退出 CS2
-- 「校验是否干净」会检查 `gameinfo.gi` 是否还挂着 metamod / overrides、`addons` / `overrides` / `wb_*.cfg` 是否还在
-- 万一还有残留，Steam 右键 CS2 →「属性」→「已安装文件」→「验证文件完整性」即可彻底修复
+- 「校验是否干净」会检查 `gameinfo.gi` 是否还挂着 metamod / overrides、**是否与官方原件逐字节一致**，以及 `addons` / `overrides` / `wb_*.cfg` / 插件运行目录是否还在
+- **官匹（VAC）会按哈希校验 `gameinfo.gi`**：只要和当前 build 的原件差一个字节，就会报「游戏文件无签名或签名无效」。所以还原必须用 Valve 原件，不能用模组模板
+- 万一还有残留或哈希对不上：点「Steam 校验 CS2 文件」，或 Steam 右键 CS2 →「属性」→「已安装文件」→「验证文件完整性」
 
 > **VAC 说明**：这些模组必须配 `-insecure` 才能用，而 `-insecure` 会关闭 VAC 并禁止官方匹配。想在官匹正常游玩，请先执行「一键删除全部模组文件」，并确认 Steam 启动项里没有 `-insecure`。
 
@@ -361,7 +378,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v2.4.1.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
+├─ CS2 Workbench v2.4.2.exe   双击即用（自带 web / data / 模组包 / 窗口运行时）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
 ├─ server.py              本地服务端（标准库，无依赖）
 ├─ state.json             运行状态（模式、难度、对局参数、库存模型、官网缓存）
@@ -387,8 +404,8 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v2.4.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.4.1.exe`），改回原名或直接用都能跑
+- 每个版本一个 tag（`v1.0.1` … `v2.4.2`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.4.2.exe`），改回原名或直接用都能跑
 - 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」；点「升级 / 回退并安装」会直接下载 exe、替换自身并重启，不用手动拷文件
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：
