@@ -248,6 +248,14 @@ class MatchPage:
         self.extra = entry(body, pal, fonts, mono=True)
         self.extra.pack(fill="x", ipady=5)
         note(body, "会追加到启动命令末尾，留空即可", pal, fonts)
+        link = tk.Label(body, bg=pal["card"], fg=pal["text3"], font=fonts.tiny,
+                        anchor="w", justify="left",
+                        text=("好友联机：服务器按网络模式（sv_lan 0）启动，进图后控制台会打印 "
+                              "[Server] SV:  ServerSteamID=[A:1:…] (数字)，"
+                              "把这一整串原样发给好友，他输入 connect [A:1:…] (数字) 即可加入。"
+                              "（写成 sv_lan 1 就变成纯局域网：不连 Steam、也没有这条地址）"))
+        link.pack(fill="x", pady=(4, 0))
+        autowrap(link, body, 4)
         acts = tk.Frame(body, bg=pal["card"])
         acts.pack(fill="x", pady=(10, 0))
         _button(acts, "写入 cfg 文件", pal, fonts, lambda: self.app.save_match(False),
@@ -404,7 +412,7 @@ class MatchPage:
             (("官匹：官方原件" if h.get("gameinfoExact") else
               ("官匹：待比对" if h.get("gameinfoClean") else "官匹：文件已改动"))
              if S.get("mode") == "online" else ""),
-            f"工作台 v{meta.get('app') or '2.5.1'}",
+            f"工作台 v{meta.get('app') or '2.6.1'}",
         ]
         runtime = h.get("runtime") or {}
         if runtime.get("loaded"):

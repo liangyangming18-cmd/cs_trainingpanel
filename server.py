@@ -1848,8 +1848,16 @@ def cfg_body(state: dict, include_plugin_cmds: bool = True) -> str:
         "",
         "// ---- 服务器 ----",
         f'hostname "{m.get("hostname", "CS2 WORKBENCH")}"',
-        "sv_lan 1",
+        "// sv_lan 必须是 0：写成 1 就是「LAN 模式」（无心跳、无 Steam 认证），",
+        "// 引擎不会向 Steam 注册这台服务器，控制台也就不打印",
+        "// [Server] SV:  ServerSteamID=[A:1:...] (数字)，好友拿不到地址自然连不进来。",
+        "// 默认值本来就是 0，这里显式写一次，防止被别的 cfg / 旧配置带成 1。",
+        "sv_lan 0",
         f"sv_cheats {1 if m.get('cheats', True) else 0}",
+        "",
+        "// ---- 好友联机提示（只是控制台文字，不影响任何 cvar）----",
+        'echo "[CS2 Workbench] 好友联机：向上翻到 [Server] SV: ServerSteamID=[A:1:...] (数字)"',
+        'echo "[CS2 Workbench] 把那串原样发给好友，他输入 connect [A:1:...] (数字) 即可进来"',
         "",
         "// ---- 回合规则 ----",
         "mp_autoteambalance 0",
@@ -2755,7 +2763,7 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.5.1"
+APP_VERSION = "2.6.1"
 
 # CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
 #   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；

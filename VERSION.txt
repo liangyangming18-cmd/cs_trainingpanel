@@ -1,82 +1,73 @@
 CS2 WORKBENCH
-版本: v2.5.1
-程序名: CS2 Workbench v2.5.1.exe
-构建: 2026-12-05（修「强化人机 / 换肤失效」+ 界面改为原生窗口）
+版本: v2.6.1
+程序名: CS2 Workbench v2.6.1.exe
+构建: 2026-12-12（修「好友联机看不到 ServerSteamID」）
 
-这版解决两件事：进游戏没皮肤、人机没变强；以及界面不再是一个网页壳。
-
-==================================================
-1) 强化人机 / 换肤为什么没生效
-==================================================
-根因只有一个：v2.4.2 把 metamod 的挂载行插在了 `Game core` 后面。
-
-引擎按 SearchPaths 顺序找 bin/win64/server.dll。`Game csgo` 排在挂载前面，
-就先命中官方那个 34MB 的 server.dll，Metamod 的 loader 永远遮蔽不上 ——
-文件看着完全正确、自检全绿，进游戏却一个插件都不加载。
-
-实测（错序时）：cs2.exe 进程里只有官方 server.dll，没有 metamod.2.cs2.dll，
-counterstrikesharp.log 连本次运行的记录都没有。
-把同两条挂载挪到 `Game csgo` 之前：metamod + BotController / BotHider /
-BotVision + counterstrikesharp 全部进进程，11 个插件逐个 Finished loading。
-
-修法：
-  · 插入点改到 `Game csgo` 之前，顺序 overrides/botprofile.vpk → addons/metamod，
-    和模组自带模板一致；增删严格对称，删掉后与 Valve 原件逐字节相同。
-  · 自检新增「位置对不对」：gameinfo_mounts().orderOk。位置错时兼容卡片直接
-    说「Metamod 挂载位置不对（插件不会加载）」，「更新换肤与插件」会把两行
-    原地挪回去（按字节写，CRLF 不动）。
-  · ensure_gameinfo_mounts 改 read_bytes，避免 read_text 把 CRLF 归一成 LF
-    导致官匹哈希不对。
-  · 退出崩溃不再误判：CSSharp 关游戏时固定崩在 counterstrikesharp.dll+0x2a896
-    （0xc0000409），旧守卫把它记成「启动崩溃」，连续两次就摘掉模组。
-    现在读日志里的 CGameSystem::Shutdown，判定为退出崩溃：只记一条日志、
-    模组保持启用、崩溃计数清零。
-  · 兼容卡片新增「上次进图」实测行：直接读 counterstrikesharp/logs/log-all*.txt，
-    显示「上次进图 15:54 · 10 个插件（含换肤 / 真人身份）」。文件全绿但插件
-    没加载时，这一行会立刻露馅；概览的就绪检查也多了一项同样的判断。
+这版只修一件事：进游戏后控制台不再出现
+  [Server] SV:  ServerSteamID=[A:1:3894967309:52847] (90298972579068941)
+好友因此没有地址可以 connect，联机进不来。
 
 ==================================================
-2) 界面改成原生窗口（不再是网页套壳）
+1) 根因：cfg 把服务器写成了 LAN 模式
 ==================================================
-旧版是 HTML/CSS/JS 跑在 WebView2 里：要 WebView2 运行时、缺了就退回浏览器、
-本质还是网页。这一版把 web/、WebView2、pywebview 和浏览器兜底全部删掉。
+工作台生成的对局 cfg 里固定有一行 sv_lan 1。
+官方语义：sv_lan 1 =「LAN 服务器，无心跳、无 Steam 认证、只允许 Class C
+局域网」。LAN 模式下引擎根本不去 Steam 注册游戏服务器，控制台也就不会打印
+ServerSteamID，好友更不可能通过 Steam 网络连进来。
 
-  · 七个页面（概览 / 对局 / 换肤 / 部署 / 清理 / 日志 / 设置）全部用 Tk 原生
-    控件重写：左侧导航、卡片、芯片、开关、滑杆、下拉框、表格都是 Windows
-    自己的控件。
-  · 界面直接调用后端函数，不再经过 http://127.0.0.1:8787 的网页，也不再需要
-    任何 HTML。整个程序是一个进程、一个 exe。
-  · 只保留一个本机 JSON 接口给换肤插件读库存（/api/equipped/v5/<steamid>.json），
-    只回 JSON、绝不返回 HTML —— 这是插件的协议要求，不是网页。
-  · 不再依赖 WebView2；双击就是原生窗口，关窗口即退出。
-  · 主题仍是 自动 / 浅色 / 深色，设置页切换立即重建界面；界面会跟随窗口宽度
-    自动折行，窄窗口也不会把字裁掉。
-  · 常驻运行改用 --background（只跑后台与库存接口，不显示窗口）。
+改前实测（同一台机器）：
+  · sv_lan = true
+  · status → steamid : [I:1:0] (72057594037927936)   ← 无效，未登录 Steam
+
+改成 sv_lan 0 后，重启服务器时的控制台完整链条：
+  SteamGameServer_Init() OK, logging on to Steam
+  SV:  ServerSteamID=[A:1:1079144474:52962] (90299463684485146).
+  Gameserver logged on to Steam, assigned identity steamid:90299463684485146
+  AuthStatus (steamid:90299463684485146):  OK  (OK)
+  SV:  Spawn Server: de_dust2
+即用户要的那一行正常出现，好友可用 connect [A:1:…] (…) 进入。
 
 ==================================================
-3) 实测
+2) 修法
 ==================================================
-  · 错序 gameinfo → 自检 orderOk false → 修复后 true；四模式来回切，
-    删掉挂载后与 Valve 原件逐字节一致（md5 回到原件）
-  · 本机 2026-12-05 15:53 实机进图：log-all 里 Bot AI / BotAimImprover /
-    BotControllerImpl / BotHiderImpl / InventorySimulator / NadeSystem 等
-    10 个插件全部 Finished loading，进图后 BotAimImprover 已接管瞄准
-  · exe 冒烟：七个页面 + 明暗主题各跑一遍无异常；库存接口返回
-    tWeapons / ctWeapons / knives / gloves 全部正常
-  · 体积 79.0 MB（比带 WebView2 桥接的旧版更小）
+  · wb_match.cfg / gamemode_<模式>_server.cfg 固定写 sv_lan 0。
+    默认值本来就是 0，显式写一次是为了防止旧配置或别的 cfg 又把它带回 1。
+  · cfg 里加两行 echo 提示，进游戏控制台就能看到「去哪一行复制地址」：
+      [CS2 Workbench] 好友联机：向上翻到 [Server] SV: ServerSteamID=[A:1:…] (数字)
+      [CS2 Workbench] 把那串原样发给好友，他输入 connect [A:1:…] (数字) 即可进来
+  · 对局页「附加启动参数」下面加了同一段说明，不用翻文档也知道怎么用。
 
+用法
+  · 进图后按 ~ 打开控制台，往上翻到 ServerSteamID 那一行，整串复制给好友，
+    他输入 connect <那一整串> 即可；双方 CS2 版本要一致。
+  · 好友连不上先查 Windows 防火墙是否放行 27015/UDP。
+  · 只想本机 / 纯局域网玩：对局页「附加启动参数」填 +sv_lan 1
+    （在 cfg 之后执行，会覆盖成 LAN 模式；这种模式不连 Steam，也就没有地址）。
+
+==================================================
+3) 上一版（v2.5.1）要点
+==================================================
+  · 换肤 / 强化人机失效的真因是 metamod 挂载行插在 `Game core` 后面，
+    引擎先命中官方 server.dll，Metamod 遮蔽不上；现已固定插在 `Game csgo` 之前，
+    并用 gameinfo_mounts().orderOk 识别「有挂载但位置错」。
+  · 退出游戏时 CSSharp 崩在 0x2a896 不再被当成启动崩溃（读 CGameSystem::Shutdown）。
+  · 界面彻底去网页化：删掉 web/、WebView2、pywebview，七个页面用 Tk 原生控件重写，
+    逻辑同进程直连；只保留 /api/equipped/v5/<steamid>.json 给换肤插件读库存。
+
+==================================================
 仓库
+==================================================
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.5.1   源码即该 tag 下的提交
+  tag: v2.6.1   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.5.1.exe   双击即用（自带原生界面 / data / 模组包）
-  server.py                  全部业务逻辑
+  CS2 Workbench v2.6.1.exe   双击即用（自带原生界面 / data / 模组包）
+  server.py                  全部业务逻辑（含对局 cfg 生成）
   wbui/                      原生界面（Tk）
   README.md                  完整说明
 
 已知限制
-  - 换肤插件读本地库存时需要一个本机端口（8787–8799，被占则顺延），
-    只返回 JSON；关掉工作台就没有这个接口
+  - 换肤插件读本地库存时需要一个本机端口（8787–8799，被占则顺延），只返回 JSON
   - CSSharp 在退出游戏时崩在 0x2a896 是上游行为，游戏内不受影响
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.5.1.exe
+  - 好友通过 Steam 网络连接，需要主机在线且 Steam 已登录；纯 LAN 模式没有该地址
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.6.1.exe

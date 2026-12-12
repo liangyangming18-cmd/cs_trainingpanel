@@ -1,4 +1,4 @@
-# CS2 WORKBENCH v2.5.1
+# CS2 WORKBENCH v2.6.1
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
@@ -6,7 +6,17 @@
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
 - 界面：**原生 Windows 窗口**（Tk 控件，不是网页、不需要 WebView2、不会打开浏览器），Windows 11 Fluent 配色（跟随系统明暗、Segoe UI、卡片/芯片/开关/滑杆）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v2.5.1**（程序名就是 `CS2 Workbench v2.5.1.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v2.6.1**（程序名就是 `CS2 Workbench v2.6.1.exe`，界面左上角与底部命令栏同步显示）
+
+### v2.6.1 改了什么（好友联机拿不到 `[Server] SV: ServerSteamID=` 地址）
+
+| 改动 | 说明 |
+| --- | --- |
+| **根因：生成的 cfg 把服务器写成了 LAN 模式** | 对局配置里固定有一行 `sv_lan 1`。按 Valve 的说明，这是「LAN 服务器：无心跳、无 Steam 认证、只允许 Class C 局域网」——引擎根本不会向 Steam 注册这台服务器，控制台自然不打印 `[Server] SV:  ServerSteamID=[A:1:…] (数字)`，好友也没有可以 `connect` 的地址 |
+| **实测证据** | 改前：`sv_lan = true`，`status` 里 `steamid : [I:1:0]`（无效，没登录 Steam）。改成 0 之后同一台机器重启服务器，控制台按顺序出现：`SteamGameServer_Init() OK, logging on to Steam` → `SV:  ServerSteamID=[A:1:1079144474:52962] (90299463684485146).` → `Gameserver logged on to Steam` → `AuthStatus (steamid:…):  OK` → `Spawn Server: de_dust2`，地址正常显示、可以连 |
+| **修法** | `wb_match.cfg` 与 `gamemode_*_server.cfg` 里固定写 **`sv_lan 0`**（默认值本来就是 0，显式写一次是防止旧配置或别的 cfg 又把它带回 1），并在启动时往控制台打两行提示，指明去哪一行复制地址 |
+| **用法** | 进图后按 `~` 打开控制台，往上翻到 `[Server] SV:  ServerSteamID=[A:1:…] (90299…)`，把这一整串原样发给好友；他在控制台输入 `connect [A:1:…] (90299…)` 就能进来（双方 CS2 版本要一致；连不上先确认 Windows 防火墙放行了 27015/UDP） |
+| **只想本机 / 纯局域网玩** | 对局页「附加启动参数」里填 `+sv_lan 1` 即可（它在 cfg 之后执行，会覆盖成 LAN 模式）；这种模式下不连 Steam，也就没有那条地址 |
 
 ### v2.5.1 改了什么（换肤 / 强化人机失效的真因 + 界面改为原生窗口）
 
@@ -134,7 +144,7 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 ## 一、启动
 
-双击 **`CS2 Workbench v2.5.1.exe`**，大约 10–20 秒后弹出**程序自己的原生窗口**（不打开浏览器、不需要 WebView2、不依赖任何网络）。
+双击 **`CS2 Workbench v2.6.1.exe`**，大约 10–20 秒后弹出**程序自己的原生窗口**（不打开浏览器、不需要 WebView2、不依赖任何网络）。
 > 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
 - 单文件，不需要装 Python、不需要 WebView2、不需要浏览器；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
@@ -396,7 +406,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v2.5.1.exe   双击即用（自带原生界面 / data / 模组包）
+├─ CS2 Workbench v2.6.1.exe   双击即用（自带原生界面 / data / 模组包）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
 ├─ server.py              全部业务逻辑（标准库，无依赖；含给插件用的 JSON 接口）
 ├─ wbui/                  原生界面（Tk）：app.py + widgets.py + pages/ 七个页面
@@ -423,8 +433,8 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v2.5.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.5.1.exe`），改回原名或直接用都能跑
+- 每个版本一个 tag（`v1.0.1` … `v2.6.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.6.1.exe`），改回原名或直接用都能跑
 - 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」；点「升级 / 回退并安装」会直接下载 exe、替换自身并重启，不用手动拷文件
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：
