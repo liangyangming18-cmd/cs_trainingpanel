@@ -20,6 +20,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import time
@@ -91,21 +92,38 @@ LEDGER_FILES = HOME_DIR / "ledger" / "files"
 
 
 def _unpack_payload() -> Path | None:
-    """把打进 exe 的模组包解到本地（只解一次）。"""
+    """把打进 exe 的模组包解到本地（只解一次）。
+
+    v3.1.1 起模组包是 payload.tar.xz（LZMA 整包压缩，比 zip 小一半），
+    仍然兼容旧 exe 里的 payload.zip。
+    """
+    tarball = RES_DIR / "payload.tar.xz"
     archive = RES_DIR / "payload.zip"
-    if not archive.exists():
+    if tarball.exists():
+        src = tarball
+    elif archive.exists():
+        src = archive
+    else:
         return None
     target = HOME_DIR / "mods"
     stamp = target / ".payload-version"
-    version = f"{archive.stat().st_size}-{int(archive.stat().st_mtime)}"
+    stat = src.stat()
+    version = f"{src.name}-{stat.st_size}-{int(stat.st_mtime)}"
     if stamp.exists() and stamp.read_text(encoding="utf-8", errors="ignore").strip() == version:
         return target
     try:
         if target.exists():
             shutil.rmtree(target, ignore_errors=True)
         target.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(archive) as zf:
-            zf.extractall(target)
+        if src.suffix.lower() == ".xz":
+            with tarfile.open(src, "r:xz") as tf:
+                try:
+                    tf.extractall(target, filter="data")
+                except TypeError:  # Python 3.11 之前没有 filter 参数
+                    tf.extractall(target)
+        else:
+            with zipfile.ZipFile(src) as zf:
+                zf.extractall(target)
         stamp.write_text(version, encoding="utf-8")
         print(f"模组包已释放到 {target}")
         return target
@@ -2763,7 +2781,7 @@ def _spawn_game(paths: dict, args: list[str], use_steam: bool = True) -> dict:
 # 版本兼容性：游戏版本 vs 模组构建时间
 # --------------------------------------------------------------------------
 
-APP_VERSION = "2.6.1"
+APP_VERSION = "3.1.1"
 
 # CS2 1.42.0.1（2026-11-30 更新，build 27045800）之后：
 #   · 换肤 / 强化插件要 CounterStrikeSharp 1.0.381+，低版本会崩在 tier0.dll+0xbc62c；

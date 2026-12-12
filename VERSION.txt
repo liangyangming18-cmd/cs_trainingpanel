@@ -1,73 +1,88 @@
 CS2 WORKBENCH
-版本: v2.6.1
-程序名: CS2 Workbench v2.6.1.exe
-构建: 2026-12-12（修「好友联机看不到 ServerSteamID」）
+版本: v3.1.1
+程序名: CS2 Workbench v3.1.1.exe
+构建: 2026-12-13（体积瘦身：79.0 MB → 39.7 MB）
 
-这版只修一件事：进游戏后控制台不再出现
-  [Server] SV:  ServerSteamID=[A:1:3894967309:52847] (90298972579068941)
-好友因此没有地址可以 connect，联机进不来。
+这版只做一件事：把单文件 exe 压到一半，下载下来照样双击就能用。
 
 ==================================================
-1) 根因：cfg 把服务器写成了 LAN 模式
+1) 体积从哪省出来的
 ==================================================
-工作台生成的对局 cfg 里固定有一行 sv_lan 1。
-官方语义：sv_lan 1 =「LAN 服务器，无心跳、无 Steam 认证、只允许 Class C
-局域网」。LAN 模式下引擎根本不去 Steam 注册游戏服务器，控制台也就不会打印
-ServerSteamID，好友更不可能通过 Steam 网络连进来。
+原来 79.0 MB，其中模组包 payload.zip 就占 71.9 MB。逐项看下来：
 
-改前实测（同一台机器）：
-  · sv_lan = true
-  · status → steamid : [I:1:0] (72057594037927936)   ← 无效，未登录 Steam
+  a) 模组包改用 LZMA 整包压缩
+     payload.zip（deflate，逐文件压）71.9 MB → payload.tar.xz（LZMA 整包）28.8 MB
+     解包用标准库 tarfile，只有首次启动多花几秒。
 
-改成 sv_lan 0 后，重启服务器时的控制台完整链条：
-  SteamGameServer_Init() OK, logging on to Steam
-  SV:  ServerSteamID=[A:1:1079144474:52962] (90299463684485146).
-  Gameserver logged on to Steam, assigned identity steamid:90299463684485146
-  AuthStatus (steamid:90299463684485146):  OK  (OK)
-  SV:  Spawn Server: de_dust2
-即用户要的那一行正常出现，好友可用 connect [A:1:…] (…) 进入。
+  b) metamod 只带 CS2 用得上的两个二进制
+     addons/metamod/bin/ 里有 dota / deadlock / tf2 / css / hl2dm / dods / doi /
+     insurgency / blade / mcv / pvkii / outbreak 等十几个游戏的 metamod.2.*.dll，
+     未压缩 40 MB，本作用不到一个。
+     现在只打：
+       addons/metamod/bin/win64/server.dll        （Metamod 的 loader，
+                                                   靠它遮蔽官方 server.dll，
+                                                   引擎才加载得到 CSSharp）
+       addons/metamod/bin/win64/metamod.2.cs2.dll （CS2 版 Metamod 本体）
+     顶层那几个 .vdf + metaplugins.ini 照旧保留（都是 1 KB 级）。
+
+  c) 去掉 ASP.NET Core 运行时
+     counterstrikesharp/dotnet/shared 里有两套共享框架：
+       Microsoft.NETCore.App    77 MB  ← 必需
+       Microsoft.AspNetCore.App 29 MB  ← CSSharp 不用
+     依据：api/CounterStrikeSharp.API.runtimeconfig.json 只声明
+           "framework": { "name": "Microsoft.NETCore.App", "version": "10.0.0" }
+     实测（2026-12-13）：把 Microsoft.AspNetCore.App 改名移走后重启游戏，
+     30 个插件全部 Finished loading，日志里没有任何缺程序集 / 加载失败。
+
+  d) PyInstaller 排除用不到的 stdlib
+     unittest / pydoc / doctest / lib2to3 / distutils / setuptools / pip …
+
+结果：
+  79.0 MB → 39.7 MB（41,634,664 B），省掉一半；
+  解包后的 mods/ 也从 170 MB 降到 102 MB。
 
 ==================================================
-2) 修法
+2) 兼容与验证
 ==================================================
-  · wb_match.cfg / gamemode_<模式>_server.cfg 固定写 sv_lan 0。
-    默认值本来就是 0，显式写一次是为了防止旧配置或别的 cfg 又把它带回 1。
-  · cfg 里加两行 echo 提示，进游戏控制台就能看到「去哪一行复制地址」：
-      [CS2 Workbench] 好友联机：向上翻到 [Server] SV: ServerSteamID=[A:1:…] (数字)
-      [CS2 Workbench] 把那串原样发给好友，他输入 connect [A:1:…] (数字) 即可进来
-  · 对局页「附加启动参数」下面加了同一段说明，不用翻文档也知道怎么用。
-
-用法
-  · 进图后按 ~ 打开控制台，往上翻到 ServerSteamID 那一行，整串复制给好友，
-    他输入 connect <那一整串> 即可；双方 CS2 版本要一致。
-  · 好友连不上先查 Windows 防火墙是否放行 27015/UDP。
-  · 只想本机 / 纯局域网玩：对局页「附加启动参数」填 +sv_lan 1
-    （在 cfg 之后执行，会覆盖成 LAN 模式；这种模式不连 Steam，也就没有地址）。
+  · 解包同时认 payload.tar.xz（新）和 payload.zip（旧 exe）；
+    包内容变了会按新包重写 mods/，不留旧文件（.payload-version 记的是文件名+大小）。
+  · 空目录独立运行实测：复制到 %TEMP% 后 --background 启动，14.5s 内接口通、
+    自动解出 mods/、生成 state.json / ledger.json，/api/shutdown 干净退出。
+  · 包内关键文件与之前能正常加载的那份安装逐字节一致（sha256 前缀相同）：
+      metamod/bin/win64/server.dll                          23e95673196dd5cc
+      metamod/bin/win64/metamod.2.cs2.dll                   43ae9a54f396a16c
+      counterstrikesharp/bin/win64/counterstrikesharp.dll   dba4ff1ac7781687
+  · 七个页面 + 明暗主题冒烟全过。
 
 ==================================================
-3) 上一版（v2.5.1）要点
+3) 用法（没变）
 ==================================================
-  · 换肤 / 强化人机失效的真因是 metamod 挂载行插在 `Game core` 后面，
-    引擎先命中官方 server.dll，Metamod 遮蔽不上；现已固定插在 `Game csgo` 之前，
-    并用 gameinfo_mounts().orderOk 识别「有挂载但位置错」。
-  · 退出游戏时 CSSharp 崩在 0x2a896 不再被当成启动崩溃（读 CGameSystem::Shutdown）。
-  · 界面彻底去网页化：删掉 web/、WebView2、pywebview，七个页面用 Tk 原生控件重写，
-    逻辑同进程直连；只保留 /api/equipped/v5/<steamid>.json 给换肤插件读库存。
+  下载 CS2 Workbench v3.1.1.exe → 双击 → 等窗口出来（首次要解模组包，稍慢）
+  不需要装 Python、不需要 .NET、不需要浏览器、不需要 WebView2。
+  运行时数据（state.json / ledger.json / backup/）都在 exe 旁边；
+  目录不可写时自动改用 %LOCALAPPDATA%\CS2Workbench。
+
+上一版（v2.6.1）要点
+  · 好友联机看不到 [Server] SV:  ServerSteamID=[A:1:…] (数字) —— 根因是生成的对局
+    cfg 固定写 sv_lan 1（LAN 模式 = 无心跳 / 无 Steam 认证），已改为 sv_lan 0。
+  · v2.5.1：换肤 / 强化人机失效（metamod 挂载插在 Game core 后面）、
+    退出崩溃不降级、界面改为 Tk 原生窗口。
 
 ==================================================
 仓库
 ==================================================
   https://github.com/liangyangming18-cmd/cs_trainingpanel
-  tag: v2.6.1   源码即该 tag 下的提交
+  tag: v3.1.1   源码即该 tag 下的提交
 
 本版本目录内容
-  CS2 Workbench v2.6.1.exe   双击即用（自带原生界面 / data / 模组包）
-  server.py                  全部业务逻辑（含对局 cfg 生成）
+  CS2 Workbench v3.1.1.exe   双击即用（39.7 MB，自带原生界面 / data / 模组包）
+  server.py                  全部业务逻辑
   wbui/                      原生界面（Tk）
+  tools/build_exe.py         打包脚本（含瘦身规则）
   README.md                  完整说明
 
 已知限制
+  - 首次启动要解 102 MB 的模组包，比之后几次慢几秒
   - 换肤插件读本地库存时需要一个本机端口（8787–8799，被占则顺延），只返回 JSON
   - CSSharp 在退出游戏时崩在 0x2a896 是上游行为，游戏内不受影响
-  - 好友通过 Steam 网络连接，需要主机在线且 Steam 已登录；纯 LAN 模式没有该地址
-  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v2.6.1.exe
+  - GitHub 会把 Release 附件名的空格换成点，下载得到 CS2.Workbench.v3.1.1.exe

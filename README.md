@@ -1,4 +1,4 @@
-# CS2 WORKBENCH v2.6.1
+# CS2 WORKBENCH v3.1.1
 
 把「强化的离线人机」和「服务器端换肤」捏成一个本地工作台，全部在 `-insecure` 离线环境下运行。
 
@@ -6,7 +6,18 @@
 - 换肤：[ianlucas/cs2-inventory-simulator](https://github.com/ianlucas/cs2-css-inventory-simulator)（服务器端 InventorySimulator 插件，皮肤取自 [inventory.cstrike.app](https://inventory.cstrike.app)）
 - 界面：**原生 Windows 窗口**（Tk 控件，不是网页、不需要 WebView2、不会打开浏览器），Windows 11 Fluent 配色（跟随系统明暗、Segoe UI、卡片/芯片/开关/滑杆）；后端是 Python 标准库，打包成单文件 exe
 
-**当前版本 v2.6.1**（程序名就是 `CS2 Workbench v2.6.1.exe`，界面左上角与底部命令栏同步显示）
+**当前版本 v3.1.1**（程序名就是 `CS2 Workbench v3.1.1.exe`，界面左上角与底部命令栏同步显示）
+
+### v3.1.1 改了什么（同一个 exe，体积砍掉一半：79.0 MB → 39.7 MB）
+
+| 改动 | 说明 |
+| --- | --- |
+| **模组包换成 LZMA 整包压缩** | 以前是 `payload.zip`（deflate 逐文件压，71.9 MB），现在是 `payload.tar.xz`（LZMA 整包，28.8 MB）。解包用标准库 `tarfile`，只有首次启动多花几秒，之后不再重复解 |
+| **只带 CS2 用得上的 Metamod 二进制** | `addons/metamod/bin/` 里躺着 dota / deadlock / tf2 / css / hl2dm 等十几个游戏的 `metamod.2.*.dll`，一共 40 MB，本作用不到一个。现在只打 `bin/win64/server.dll`（Metamod 的 loader，遮蔽官方 server.dll 靠它）和 `bin/win64/metamod.2.cs2.dll` |
+| **去掉 ASP.NET Core 运行时** | CSSharp 的 `CounterStrikeSharp.API.runtimeconfig.json` 只声明 `Microsoft.NETCore.App`，`Microsoft.AspNetCore.App`（29 MB）是纯冗余。实测把这 29 MB 移走后重启游戏，30 个插件全部 `Finished loading`、没有任何缺程序集报错 |
+| **顺手排掉用不到的 Python 模块** | `unittest` / `pydoc` / `doctest` / `lib2to3` / `distutils` / `setuptools` / `pip` 等 |
+| **结果** | **79.0 MB → 39.7 MB（-50%）**，仍是单文件、免安装、免运行库，下载下来双击就能用；解包后的 `mods/` 也从 170 MB 降到 102 MB |
+| **兼容** | 解包同时认 `payload.tar.xz` 和旧的 `payload.zip`；新版首次启动会按新包重写 `mods/`（stamp 变了），旧文件不会残留 |
 
 ### v2.6.1 改了什么（好友联机拿不到 `[Server] SV: ServerSteamID=` 地址）
 
@@ -144,13 +155,13 @@ CS2 更新后换肤和强化人机一起失效，根因不在插件本身：
 
 ## 一、启动
 
-双击 **`CS2 Workbench v2.6.1.exe`**，大约 10–20 秒后弹出**程序自己的原生窗口**（不打开浏览器、不需要 WebView2、不依赖任何网络）。
+双击 **`CS2 Workbench v3.1.1.exe`**，大约 10–20 秒后弹出**程序自己的原生窗口**（不打开浏览器、不需要 WebView2、不依赖任何网络）。
 > 首次启动会在 exe 同目录解出 `mods/`，所以比之后几次慢一点；窗口出现前请别重复双击。
 
 - 单文件，不需要装 Python、不需要 WebView2、不需要浏览器；里面已经带了 Metamod / CounterStrikeSharp / 两套插件
 - **界面是 Windows 原生控件**（Tk：按钮、开关、滑杆、表格都是系统控件），不是网页套壳：
   没有地址栏、没有 HTML、没有本地网页；后端逻辑和界面在同一个进程里直接调用
-- **模组来源优先用你自己那份** `D://Klay//Downloads//CS2BotImprover`（你在 Panel.exe 里改的参数会直接生效）；找不到时才用 exe 内嵌的模组包，并解到 `mods/`（约 170 MB，只解一次）
+- **模组来源优先用你自己那份** `D://Klay//Downloads//CS2BotImprover`（你在 Panel.exe 里改的参数会直接生效）；找不到时才用 exe 内嵌的模组包，并解到 `mods/`（约 102 MB，只解一次）
 - 运行时数据（`state.json`、`ledger.json`、`backup/`）也放在 exe 旁边；目录不可写时自动改用 `%LOCALAPPDATA%\CS2Workbench`
 - 再双击一次不会起第二个进程：会直接把已经在跑的那个窗口提到前面
 - **关窗口 = 退出**；想脱离窗口长期驻留（后台常驻、只保留换肤接口）用「部署 → 设为常驻运行」，它带 `--background` 启动
@@ -406,7 +417,7 @@ steam.exe -applaunch 730 -insecure -console -novid +exec wb_match.cfg +game_type
 
 ```
 CS2-Workbench/
-├─ CS2 Workbench v2.6.1.exe   双击即用（自带原生界面 / data / 模组包）
+├─ CS2 Workbench v3.1.1.exe   双击即用（自带原生界面 / data / 模组包）
 ├─ start.bat              备用启动（有 exe 就调 exe，否则跑源码）
 ├─ server.py              全部业务逻辑（标准库，无依赖；含给插件用的 JSON 接口）
 ├─ wbui/                  原生界面（Tk）：app.py + widgets.py + pages/ 七个页面
@@ -433,8 +444,8 @@ python tools/build_catalog.py
 ## 九、版本仓库与发布
 
 - 仓库：<https://github.com/liangyangming18-cmd/cs_trainingpanel>
-- 每个版本一个 tag（`v1.0.1` … `v2.6.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
-- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v2.6.1.exe`），改回原名或直接用都能跑
+- 每个版本一个 tag（`v1.0.1` … `v3.1.1`），Release 里放该版本的 `CS2 Workbench vX.Y.Z.exe`
+- GitHub 会把附件名里的空格换成点（下载到的是 `CS2.Workbench.v3.1.1.exe`），改回原名或直接用都能跑
 - 设置页的「检查更新 / 历史版本回退」读的就是这些 Release：比 `APP_VERSION` 新就提示更新，比它旧就标「可回退」；点「升级 / 回退并安装」会直接下载 exe、替换自身并重启，不用手动拷文件
 
 改完代码一条命令发布（打包 + 提交 + 打 tag + 推送 + 传 Release 附件）：

@@ -1,3 +1,34 @@
+## v3.1.1 — 单文件 exe 瘦身一半：79.0 MB → 39.7 MB
+
+还是同一个程序、同样双击即用，只是包里不再装用不到的东西。
+
+| 原来占体积的 | 怎么处理 |
+| --- | --- |
+| 模组包 `payload.zip` 71.9 MB | 换成 `payload.tar.xz`（LZMA 整包压缩）→ **28.8 MB**，解包用标准库 `tarfile`，只有首次启动多几秒 |
+| `metamod/bin/` 里 40 MB 别的游戏二进制 | dota / deadlock / tf2 / css / hl2dm / dods / doi / insurgency / blade / mcv / pvkii / outbreak 这些 `metamod.2.*.dll` 一个都用不到，只保留 `bin/win64/server.dll`（Metamod 的 loader）和 `bin/win64/metamod.2.cs2.dll` |
+| `Microsoft.AspNetCore.App` 29 MB | CSSharp 的 `CounterStrikeSharp.API.runtimeconfig.json` 只声明 `Microsoft.NETCore.App`，这套共享框架是冗余的 |
+| 用不到的 Python 模块 | 排掉 `unittest` / `pydoc` / `doctest` / `lib2to3` / `distutils` / `setuptools` / `pip` |
+
+### 验证
+
+- **空目录独立运行**：复制到 `%TEMP%` 后 `--background` 启动，14.5 秒内接口通、
+  自动解出 `mods/`、生成 `state.json` / `ledger.json`，`/api/shutdown` 干净退出。
+- **砍掉 ASP.NET Core 后插件还全在**：把 `Microsoft.AspNetCore.App` 改名移走再重启游戏，
+  `log-all` 里 30 个插件全部 `Finished loading`，没有缺程序集 / 加载失败（2026-12-13 实测）。
+- **包内关键文件和原来那份能正常加载的安装逐字节一致**：
+  `metamod/bin/win64/server.dll`、`metamod.2.cs2.dll`、`counterstrikesharp.dll` 的 sha256 前缀相同。
+- 七个页面 + 明暗主题冒烟全过。
+
+### 兼容
+
+- 解包同时认新的 `payload.tar.xz` 和旧的 `payload.zip`；
+- 包内容变了会按新包重写 `mods/`，不会留旧文件（`.payload-version` 记的是文件名 + 大小 + 时间）；
+- 用法没变：下载 → 双击 → 等窗口。不需要 Python / .NET / 浏览器 / WebView2。
+
+### 下载
+
+- `CS2.Workbench.v3.1.1.exe`（**39.7 MB**，单文件，双击即用）
+
 ## v2.6.1 — 好友联机：控制台又能看到 `[Server] SV:  ServerSteamID=…` 了
 
 ### 现象

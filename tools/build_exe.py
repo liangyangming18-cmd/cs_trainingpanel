@@ -6,9 +6,13 @@
 用法：python tools/build_exe.py
 产物：dist/CS2Workbench.exe
 
-exe 自带原生界面（wbui/）、data/ 与模组包 payload.zip，第一次运行会把模组解到
+exe 自带原生界面（wbui/）、data/ 与模组包 payload.tar.xz，第一次运行会把模组解到
 exe 同目录的 mods/ 下，因此不再需要旁边的 CS2BotImprover 文件夹。
 界面是 Tk 原生窗口，不打包 web/、不带 WebView2、也不会拉起浏览器。
+
+体积：模组包用 LZMA（tar.xz）整包压缩，并只保留 CS2 用得到的
+metamod 二进制（bin/win64/server.dll + metamod.2.cs2.dll），
+ASP.NET Core 运行时也不进包（CSSharp 的 runtimeconfig 只要 Microsoft.NETCore.App）。
 """
 
 from __future__ import annotations
@@ -17,7 +21,6 @@ import re
 import shutil
 import subprocess
 import sys
-import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -86,25 +89,62 @@ def make_icon(path: Path) -> None:
     print(f"图标 → {path}")
 
 
-def make_payload(path: Path) -> Path:
-    needed = [BOT / "addons", BOT / "backup", BOT / "cfg", BOT / "overrides",
-              INV / "addons"]
+# 只有这两个 win64 文件是 CS2 真正用得上的：
+#   bin/win64/server.dll           —— Metamod 的 loader（遮蔽官方 server.dll，挂载顺序要靠它）
+#   bin/win64/metamod.2.cs2.dll    —— CS2 版本的 Metamod 本体
+# 同一个 bin/ 里还躺着 dota / deadlock / tf2 / css 等十几个别的游戏的二进制，共 40 MB，
+# 一个字节都不用进包。
+METAMOD_KEEP = {"bin/win64/server.dll", "bin/win64/metamod.2.cs2.dll"}
+
+# CSSharp 的 runtimeconfig 只声明 Microsoft.NETCore.App，实测把 ASP.NET Core 运行时
+# 整个删掉后 30 个插件照样全部 Finished loading（2026-12-13 实机验证），
+# 所以这 29 MB 也不进包。
+DROP_PARTS = ("Microsoft.AspNetCore.App",)
+
+
+def _payload_files():
+    """列出要打进包里的文件（已做过瘦身）。"""
+    needed = [BOT / "addons" / "metamod", BOT / "addons" / "counterstrikesharp",
+              BOT / "addons" / "BotVision", BOT / "addons" / "BotController",
+              BOT / "addons" / "BotHider",
+              BOT / "backup", BOT / "cfg", BOT / "overrides", INV / "addons"]
     missing = [p for p in needed if not p.exists()]
     if missing:
         raise SystemExit(f"缺少模组内容：{missing}")
 
-    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for item in needed:
-            for file in item.rglob("*"):
-                if not file.is_file():
+    out = []
+    for item in needed:
+        for file in item.rglob("*"):
+            if not file.is_file() or file.suffix.lower() == ".pdb":
+                continue
+            rel = file.relative_to(MODS_PARENT)
+            posix = rel.as_posix()
+            # metamod 只留 CS2 用得到的两个二进制，其余游戏的一律不进包
+            if posix.startswith("CS2BotImprover/addons/metamod/"):
+                tail = posix[len("CS2BotImprover/addons/metamod/"):]
+                if "/" in tail and tail not in METAMOD_KEEP:
                     continue
-                if file.suffix.lower() in (".pdb",):
-                    continue
-                # 保留 CS2BotImprover/… 与 InventorySimulator-v3.5.2/… 的层级
-                rel = file.relative_to(MODS_PARENT)
-                zf.write(file, rel.as_posix())
+            if any(part in posix for part in DROP_PARTS):
+                continue
+            out.append((file, posix))
+    return out
+
+
+def make_payload(path: Path) -> Path:
+    """打成 .tar.xz：LZMA 整包压缩，比 zip 小一半左右。"""
+    import lzma
+    import tarfile
+    import time
+
+    items = _payload_files()
+    raw = sum(f.stat().st_size for f, _ in items)
+    t0 = time.time()
+    with tarfile.open(path, "w:xz", preset=9 | lzma.PRESET_EXTREME) as tf:
+        for file, posix in items:
+            tf.add(file, arcname=posix)
     size = path.stat().st_size / 1048576
-    print(f"模组包 → {path}（{size:.1f} MB）")
+    print(f"模组包 → {path}（{len(items)} 个文件 {raw / 1048576:.1f} MB → {size:.1f} MB，"
+          f"{time.time() - t0:.0f}s）")
     return path
 
 
@@ -112,7 +152,7 @@ def build() -> None:
     BUILD.mkdir(exist_ok=True)
     icon = BUILD / "app.ico"
     make_icon(icon)
-    payload = make_payload(BUILD / "payload.zip")
+    payload = make_payload(BUILD / "payload.tar.xz")
 
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -132,6 +172,15 @@ def build() -> None:
         "--exclude-module", "webview",
         "--exclude-module", "clr",
         "--exclude-module", "pythonnet",
+        # 用不到的 stdlib，排掉能再省几 MB
+        "--exclude-module", "unittest",
+        "--exclude-module", "pydoc",
+        "--exclude-module", "doctest",
+        "--exclude-module", "lib2to3",
+        "--exclude-module", "distutils",
+        "--exclude-module", "setuptools",
+        "--exclude-module", "pip",
+        "--exclude-module", "test",
     ]
     if icon.exists():
         cmd += ["--icon", str(icon), "--add-data", f"{icon};."]

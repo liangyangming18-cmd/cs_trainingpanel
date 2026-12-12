@@ -412,7 +412,7 @@ class MatchPage:
             (("官匹：官方原件" if h.get("gameinfoExact") else
               ("官匹：待比对" if h.get("gameinfoClean") else "官匹：文件已改动"))
              if S.get("mode") == "online" else ""),
-            f"工作台 v{meta.get('app') or '2.6.1'}",
+            f"工作台 v{meta.get('app') or '3.1.1'}",
         ]
         runtime = h.get("runtime") or {}
         if runtime.get("loaded"):
